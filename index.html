@@ -1,0 +1,2220 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Casa en Orden — Horario Familiar</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'Calibri', 'system-ui', 'sans-serif'] }
+        }
+      }
+    }
+  </script>
+  <style>
+    body {
+      background-color: #FAF8F5;
+      color: #1F2937;
+      font-family: 'Inter', Calibri, system-ui, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    @keyframes popIn {
+      0% { opacity: 0; transform: scale(0.97) translateY(6px); }
+      100% { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .animate-pop { animation: popIn 0.2s ease-out forwards; }
+
+    .splash-fade-out {
+      opacity: 0;
+      transform: scale(1.03);
+      pointer-events: none;
+      transition: opacity 0.42s ease, transform 0.42s ease;
+    }
+
+    /* Logo animado tipo goma */
+    @keyframes logoRubberBox {
+      0%   { opacity: 0; transform: scale(0.2) translateY(22px) rotate(-18deg); }
+      38%  { opacity: 1; transform: scale(1.15, 0.86) translateY(-6px) rotate(-11deg); }
+      58%  { transform: scale(0.92, 1.09) translateY(2px) rotate(7deg); }
+      76%  { transform: scale(1.04, 0.96) translateY(-1px) rotate(-3deg); }
+      90%  { transform: scale(0.99, 1.01) translateY(0) rotate(1deg); }
+      100% { opacity: 1; transform: scale(1) translateY(0) rotate(0deg); }
+    }
+    @keyframes logoCheckDraw {
+      0%   { opacity: 0; stroke-dashoffset: 38; transform: scale(0.65); }
+      25%  { opacity: 1; }
+      75%  { opacity: 1; stroke-dashoffset: 0; transform: scale(1.12); }
+      100% { opacity: 1; stroke-dashoffset: 0; transform: scale(1); }
+    }
+    .logo-rubber-box {
+      transform-origin: center center;
+      animation: logoRubberBox 0.82s cubic-bezier(0.22, 1.35, 0.36, 1) forwards;
+    }
+    .logo-check-path {
+      transform-origin: center center;
+      stroke-dasharray: 38;
+      stroke-dashoffset: 38;
+      opacity: 0;
+      animation: logoCheckDraw 0.46s cubic-bezier(0.22, 1.3, 0.36, 1) 0.52s forwards;
+    }
+    .logo-interactive:hover .logo-rubber-box,
+    .logo-interactive:active .logo-rubber-box {
+      animation: logoRubberBox 0.72s cubic-bezier(0.22, 1.35, 0.36, 1) forwards;
+    }
+    .logo-interactive:hover .logo-check-path,
+    .logo-interactive:active .logo-check-path {
+      animation: logoCheckDraw 0.4s cubic-bezier(0.22, 1.3, 0.36, 1) 0.4s forwards;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased">
+
+  <!-- Splash screen centrado con el logo animado tipo goma (~1.4s) -->
+  <div id="splash-screen" class="fixed inset-0 z-50 bg-[#FAF8F5] flex flex-col items-center justify-center gap-3">
+    <div id="splash-logo-slot"></div>
+    <div class="text-sm font-bold text-slate-600 tracking-tight">Casa en Orden</div>
+  </div>
+
+  <!-- Contenedor principal -->
+  <div id="app" class="min-h-screen flex flex-col"></div>
+
+  <!-- Toasts -->
+  <div id="toast-container" class="fixed bottom-4 right-4 left-4 sm:left-auto z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <script>
+    // =========================================================================
+    // 1. SHA-256 PURO EN JAVASCRIPT (síncrono, funciona en iframe / http / file://)
+    // =========================================================================
+    function sha256(ascii) {
+      function rightRotate(value, amount) {
+        return (value >>> amount) | (value << (32 - amount));
+      }
+      const maxWord = Math.pow(2, 32);
+      const lengthProperty = 'length';
+      let i, j;
+      let result = '';
+      const words = [];
+
+      const utf8 = unescape(encodeURIComponent(ascii));
+      const utf8BitLength = utf8.length * 8;
+
+      let hash = sha256.h = sha256.h || [];
+      const k = sha256.k = sha256.k || [];
+      let primeCounter = k[lengthProperty];
+      const isComposite = {};
+      for (let candidate = 2; primeCounter < 64; candidate++) {
+        if (!isComposite[candidate]) {
+          for (i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+          hash[primeCounter] = (Math.pow(candidate, 0.5) * maxWord) | 0;
+          k[primeCounter++] = (Math.pow(candidate, 1 / 3) * maxWord) | 0;
+        }
+      }
+
+      let msg = utf8 + '\x80';
+      while (msg[lengthProperty] % 64 - 56) msg += '\x00';
+      for (i = 0; i < msg[lengthProperty]; i++) {
+        j = msg.charCodeAt(i);
+        if (j >> 8) return '';
+        words[i >> 2] |= j << ((3 - i) % 4) * 8;
+      }
+      words[words[lengthProperty]] = ((utf8BitLength / maxWord) | 0);
+      words[words[lengthProperty]] = (utf8BitLength);
+
+      const h = hash.slice(0);
+      for (j = 0; j < words[lengthProperty];) {
+        const w = words.slice(j, j += 16);
+        const oldHash = h.slice(0);
+        for (i = 0; i < 64; i++) {
+          const w15 = w[i - 15], w2 = w[i - 2];
+          const a = h[0], e = h[4];
+          const temp1 = h[7]
+            + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25))
+            + ((e & h[5]) ^ ((~e) & h[6]))
+            + k[i]
+            + (w[i] = (i < 16) ? w[i] : (
+                w[i - 16]
+                + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3))
+                + w[i - 7]
+                + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))
+              ) | 0
+            );
+          const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22))
+            + ((a & h[1]) ^ (a & h[2]) ^ (h[1] & h[2]));
+
+          h.unshift((temp1 + temp2) | 0);
+          h[4] = (h[4] + temp1) | 0;
+          h.pop();
+        }
+        for (i = 0; i < 8; i++) h[i] = (h[i] + oldHash[i]) | 0;
+      }
+
+      for (i = 0; i < 8; i++) {
+        for (j = 3; j + 1; j--) {
+          const b = (h[i] >> (j * 8)) & 255;
+          result += ((b < 16) ? 0 : '') + b.toString(16);
+        }
+      }
+      return result;
+    }
+
+    // =========================================================================
+    // 2. CONSTANTES FAMILIARES, CONTRASEÑAS Y ESPECIFICACIONES
+    // =========================================================================
+    const BASE_POOL = 100;
+    const STORAGE_KEY = 'casa_en_orden_v2_balances';
+    const DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+    const DAY_SHORT = {
+      'Lunes': 'Lun', 'Martes': 'Mar', 'Miércoles': 'Mié', 'Jueves': 'Jue',
+      'Viernes': 'Vie', 'Sábado': 'Sáb', 'Domingo': 'Dom'
+    };
+
+    const FAMILY = [
+      { id: 'giovanni', name: 'Giovanni', initials: 'GV', age: 21, role: 'Admin',      color: '#CFFAFE', text: '#155E75', border: '#67E8F9', defaultAvail: { m: true,  t: true,  n: true,  note: 'Vacaciones (libre hasta feb)' } },
+      { id: 'mama',     name: 'Mamá',     initials: 'MM', age: 52, role: 'Supervisor', color: '#FFEDD5', text: '#9A3412', border: '#FDBA74', defaultAvail: { m: true,  t: true,  n: false, note: 'Ama de casa · Cocina L–S' } },
+      { id: 'papa',     name: 'Papá',     initials: 'PP', age: 51, role: 'Supervisor', color: '#E2E8F0', text: '#1E293B', border: '#94A3B8', defaultAvail: { m: false, t: true,  n: false, note: 'Horario rotativo semanal' } },
+      { id: 'claudia',  name: 'Claudia',  initials: 'CL', age: 39, role: 'Familia',    color: '#FCE7F3', text: '#9D174D', border: '#F9A8D4', defaultAvail: { m: false, t: false, n: true,  note: 'Trabaja mañana (llega 5 PM)' } },
+      { id: 'beto',     name: 'Beto',     initials: 'BT', age: 28, role: 'Familia',    color: '#E0F2FE', text: '#075985', border: '#7DD3FC', defaultAvail: { m: true,  t: true,  n: true,  note: 'Disponible todo el día' } },
+      { id: 'edwin',    name: 'Edwin',    initials: 'ED', age: 22, role: 'Familia',    color: '#FEF3C7', text: '#92400E', border: '#FCD34D', defaultAvail: { m: true,  t: true,  n: true,  note: 'Disponible' } },
+      { id: 'emmanuel', name: 'Emmanuel', initials: 'EM', age: 27, role: 'Familia',    color: '#D1FAE5', text: '#065F46', border: '#6EE7B7', defaultAvail: { m: true,  t: false, n: false, note: 'Trabaja tarde (llega 2 AM)' } },
+      { id: 'joshua',   name: 'Joshua',   initials: 'JS', age: 15, role: 'Familia',    color: '#EDE9FE', text: '#5B21B6', border: '#C4B5FD', defaultAvail: { m: true,  t: true,  n: true,  note: 'Vacaciones' } },
+      { id: 'amisadai', name: 'Amisadai', initials: 'AM', age: 4,  role: 'Niña',       color: '#FEF9C3', text: '#854D0E', border: '#FDE047', defaultAvail: { m: true,  t: true,  n: false, note: 'Supervisan Beto y Claudia' } }
+    ];
+
+    const CORE_SIX = ['claudia', 'beto', 'edwin', 'emmanuel', 'joshua', 'giovanni'];
+    const CAT_CARE = ['edwin', 'emmanuel', 'giovanni'];
+    const BATH_SHARED = ['edwin', 'emmanuel', 'joshua', 'giovanni'];
+
+    const SUNDAY_COUPLES = {
+      1: { label: 'Beto y Claudia', ids: ['beto', 'claudia'] },
+      2: { label: 'Emmanuel y Edwin', ids: ['emmanuel', 'edwin'] },
+      3: { label: 'Joshua y Giovanni', ids: ['joshua', 'giovanni'] }
+    };
+
+    const INITIAL_PASSWORDS = {
+      giovanni: 'Gv!9xK2#mP7q',
+      claudia:  'Cl$4vR8@tN5w',
+      beto:     'Bt#7pL3!zQ9y',
+      edwin:    'Ed&6mX1*cV4j',
+      emmanuel: 'Em@2kH9^bF8s',
+      joshua:   'Js%5nW4!dG3r',
+      mama:     'Mm#8tY6@pK2v',
+      papa:     'Pp!3zD7&xM5n',
+      amisadai: 'Am$9qB2*hR6k'
+    };
+
+    const TASK_SPECS = {
+      'Trastes grandes': {
+        desc: 'Lava ollas, sartenes y lo grande que quedó de la comida. Emboca y acomoda los que ya estaban limpios para que no se haga cerro.',
+        photoReq: 'Foto de la tarja despejada y el escurridor acomodado.',
+        checklist: [
+          'Lavé ollas, sartenes y trastes grandes',
+          'Acomodé y emboqué los trastes que ya estaban limpios',
+          'Enjuagué la tarja y limpié la barra'
+        ]
+      },
+      'Arena de gatos': {
+        desc: 'Quita todo con la pala, rellena si ya le falta arena y saca la bolsa al bote de afuera — no la dejes a un lado.',
+        photoReq: 'Foto del arenero limpio y sin bolsas tiradas al lado.',
+        checklist: [
+          'Quité todo con la pala sin dejar nada enterrado',
+          'Revisé el nivel y rellené si ya hacía falta arena',
+          'Amarré la bolsa y la saqué al bote de afuera'
+        ]
+      },
+      'Sala y comedor': {
+        desc: 'Limpia la mesa, levanta lo que esté regado, barre bien abajo de las sillas y si hace falta dale una trapeada rápida.',
+        photoReq: 'Foto de la mesa despejada y el piso limpio.',
+        checklist: [
+          'Limpié la mesa y levanté cosas regadas',
+          'Barrí sala y comedor (también abajo de las sillas)',
+          'Di trapeada rápida donde hacía falta'
+        ]
+      },
+      'Barrer': {
+        desc: 'Barre áreas comunes y pasillos, recogiendo el polvo en el recogedor para echarlo al bote.',
+        photoReq: 'Foto de los pisos barridos.',
+        checklist: [
+          'Barrí pasillos y áreas comunes',
+          'Eché la basura al bote'
+        ]
+      },
+      'Trapear': {
+        desc: 'Trapea sala, comedor y pasillos con agua limpia y exprime bien el trapeador.',
+        photoReq: 'Foto de los pisos ya trapeados.',
+        checklist: [
+          'Barrí antes de trapear',
+          'Trapeé sala, comedor y pasillos',
+          'Enjuagué y exprimí el trapeador'
+        ]
+      },
+      'Baño diario': {
+        desc: 'Lavada rápida a la taza por dentro y por fuera, y al lavamanos. Sin cabellos, pasta ni ceniza.',
+        photoReq: 'Foto clara de la taza y del lavamanos limpios.',
+        checklist: [
+          'Lavé la taza por dentro y por fuera',
+          'Limpié el lavamanos sin cabellos ni ceniza',
+          'Revisé que el bote tenga bolsa'
+        ]
+      },
+      'Baño semanal': {
+        desc: 'Limpieza a fondo: regadera, cancel, paredes, taza, lavamanos, espejo y piso sin manchas.',
+        photoReq: 'Foto de la regadera, piso y taza limpios.',
+        checklist: [
+          'Tallé regadera, cancel y paredes',
+          'Dejé piso, taza, lavamanos y espejo limpios',
+          'Puse bolsa nueva en el bote'
+        ]
+      },
+      'Lavar ropa': {
+        desc: 'Pon la carga que corresponde, tiéndela bien para que no agarre mal olor y avisa cuando ya esté seca.',
+        photoReq: 'Foto de la ropa bien tendida o doblada.',
+        checklist: [
+          'Puse la carga de ropa',
+          'La tendí bien estirada',
+          'Avisé cuando ya estuvo seca'
+        ]
+      },
+      'Comida del domingo': {
+        desc: 'Preparar la comida del domingo en pareja para que Mamá descanse ese día.',
+        photoReq: 'Foto de la comida lista o la cocina recogida.',
+        checklist: [
+          'Quedó lista la comida del domingo',
+          'La estufa quedó despejada'
+        ]
+      },
+      'Comida': {
+        desc: 'Preparar la comida principal del día.',
+        photoReq: 'Foto de la comida lista.',
+        checklist: ['Comida principal lista']
+      },
+      'Cochera': {
+        desc: 'Barrer hojas y tierra, recoger todo en bolsa y darle una enjuagada si hace falta.',
+        photoReq: 'Foto de la cochera limpia.',
+        checklist: [
+          'Barrí toda la basura y hojas',
+          'Enjuagué donde había tierra pegada'
+        ]
+      },
+      'Patio 1': {
+        desc: 'Barrer hojas y basura del patio 1, recoger en bolsa y dejar despejado.',
+        photoReq: 'Foto del patio 1 ya barrido.',
+        checklist: ['Barrí hojas y basura', 'Todo quedó en bolsa']
+      },
+      'Patio 2': {
+        desc: 'Barrer hojas y basura del patio 2, recoger en bolsa y dejar despejado.',
+        photoReq: 'Foto del patio 2 ya barrido.',
+        checklist: ['Barrí hojas y basura', 'Todo quedó en bolsa']
+      },
+      'Patio 3': {
+        desc: 'Barrer hojas y basura del patio 3, recoger en bolsa y dejar despejado.',
+        photoReq: 'Foto del patio 3 ya barrido.',
+        checklist: ['Barrí hojas y basura', 'Todo quedó en bolsa']
+      },
+      'Juguetes': {
+        desc: 'Recoger juguetes, zapatos y llevar el plato plástico a la tarja.',
+        photoReq: 'Foto del área recogida.',
+        checklist: [
+          'Juguetes y zapatos guardados',
+          'Plato en la tarja'
+        ]
+      }
+    };
+
+    // =========================================================================
+    // 3. ESTADO GLOBAL, LOCALSTORAGE Y FIREBASE OPCIONAL
+    // =========================================================================
+    let appState = null;
+    let currentUserId = null;
+    let activeTab = 'mi-hoy'; // 'mi-hoy' | 'diaria' | 'semanal' | 'libres' | 'cambios' | 'admin'
+    let adminSubTab = 'revision'; // 'revision' | 'balances' | 'horarios' | 'extras' | 'claves'
+    let dailyFilterDay = null;
+    let selectedLoginUserId = 'giovanni';
+    let showPassword = false;
+    let failedAttempts = {};
+    let lockoutUntil = {};
+    let lockoutTimer = null;
+    let overdueInterval = null;
+    let modal = null;
+    let tempPhoto = null;
+    let tempChecks = {};
+    let lastRecalcMsg = '';
+
+    function getPerson(id) {
+      return FAMILY.find(p => p.id === id) || FAMILY[0];
+    }
+    function getPersonName(id) {
+      return id ? getPerson(id).name : 'Libre';
+    }
+    function isSupervisor(id) {
+      return id === 'giovanni' || id === 'mama' || id === 'papa';
+    }
+    function getTodayName() {
+      const d = new Date().getDay();
+      return d === 0 ? 'Domingo' : DAYS[d - 1];
+    }
+    function detectWeekVariant() {
+      const now = new Date();
+      const start = new Date(now.getFullYear(), 0, 1);
+      const diffDays = Math.floor((now - start) / 86400000);
+      const weekNum = Math.ceil((diffDays + start.getDay() + 1) / 7);
+      return ((weekNum - 1) % 4) + 1;
+    }
+    function fmtMoney(val) {
+      const n = Math.round((Number(val) || 0) * 100) / 100;
+      return Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`;
+    }
+    function nowStamp() {
+      return new Date().toLocaleString('es-MX', {
+        day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
+      });
+    }
+    function buildInitialHashes() {
+      const map = {};
+      Object.keys(INITIAL_PASSWORDS).forEach(id => {
+        map[id] = sha256(INITIAL_PASSWORDS[id]);
+      });
+      return map;
+    }
+
+    function parseTimeToMinutes(timeStr) {
+      if (!timeStr) return 23 * 60 + 59;
+      const m = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+      if (!m) return 23 * 60 + 59;
+      let h = parseInt(m[1], 10);
+      const min = parseInt(m[2], 10);
+      const ampm = m[3].toUpperCase();
+      if (ampm === 'PM' && h !== 12) h += 12;
+      if (ampm === 'AM' && h === 12) h = 0;
+      return h * 60 + min;
+    }
+
+    function isTaskOverdue(t) {
+      if (!t || t.status !== 'pending') return false;
+      const todayIdx = DAYS.indexOf(getTodayName());
+      const taskIdx = DAYS.indexOf(t.day);
+      if (taskIdx === -1) return false;
+      if (taskIdx < todayIdx) return true;
+      if (taskIdx > todayIdx) return false;
+      const now = new Date();
+      const nowMins = now.getHours() * 60 + now.getMinutes();
+      return nowMins > parseTimeToMinutes(t.dueTime);
+    }
+
+    function safeSave() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+      } catch (e) {
+        // Respaldo silencioso en memoria
+      }
+      // Sincronización opcional con Firebase si está definido en la ventana
+      if (window.__casaFirestoreSync) {
+        try { window.__casaFirestoreSync(appState); } catch (e) {}
+      }
+    }
+
+    function safeLoad() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.tasks)) return parsed;
+      } catch (e) {
+        return null;
+      }
+      return null;
+    }
+
+    // =========================================================================
+    // 4. MOTOR DE HORARIOS, TAREAS Y RECÁLCULO INTELIGENTE
+    // =========================================================================
+    function isAvailable(schedules, pid, slot) {
+      const s = schedules && schedules[pid];
+      if (!s) return true;
+      if (slot === 'Mañana') return !!s.m;
+      if (slot === 'Tarde')  return !!s.t;
+      if (slot === 'Noche')  return !!s.n;
+      return !!(s.m || s.t || s.n);
+    }
+
+    function pickBest(candidates, schedules, slot, loads, excludeIds = [], fallback = CORE_SIX) {
+      let eligible = candidates.filter(id => !excludeIds.includes(id) && isAvailable(schedules, id, slot));
+      if (!eligible.length) eligible = candidates.filter(id => isAvailable(schedules, id, slot));
+      if (!eligible.length) eligible = fallback.filter(id => !excludeIds.includes(id) && isAvailable(schedules, id, slot));
+      if (!eligible.length) eligible = fallback.filter(id => isAvailable(schedules, id, slot));
+      if (!eligible.length) eligible = candidates;
+      eligible.sort((a, b) => (loads[a] || 0) - (loads[b] || 0));
+      const chosen = eligible[0];
+      loads[chosen] = (loads[chosen] || 0) + 1;
+      return chosen;
+    }
+
+    function generateWeeklyTasks(weekVariant, schedules) {
+      const tasks = [];
+      const loads = {};
+      FAMILY.forEach(p => { loads[p.id] = 0; });
+      let seq = 1;
+
+      const add = (day, slot, dueTime, title, assigneeId, extra = {}) => {
+        const spec = TASK_SPECS[title] || {
+          desc: extra.description || 'Completa la tarea y sube tu foto comprobante.',
+          photoReq: 'Foto clara del resultado terminado.',
+          checklist: extra.checklist || ['Completé la tarea correctamente']
+        };
+        tasks.push({
+          id: `t-w${weekVariant}-${seq++}`,
+          day, slot, dueTime, title,
+          description: extra.description || spec.desc,
+          photoReq: spec.photoReq,
+          checklist: extra.checklist || spec.checklist,
+          assigneeId,
+          originalOwnerId: assigneeId,
+          fromDeserterId: null,
+          bountyAmount: 0,
+          isExtra: !!extra.isExtra,
+          supervisors: extra.supervisors || null,
+          status: 'pending', // pending | review | completed | overdue | failed_pool | open_pool | swap_pending
+          photo: null,
+          completedAt: null,
+          rejectReason: null
+        });
+      };
+
+      // Trastes grandes (Mañana / Tarde / Noche)
+      DAYS.forEach((day, idx) => {
+        const used = [];
+        const offset = (idx + weekVariant) % CORE_SIX.length;
+        const rot = [...CORE_SIX.slice(offset), ...CORE_SIX.slice(0, offset)];
+
+        const mOwner = pickBest(rot, schedules, 'Mañana', loads, used);
+        used.push(mOwner);
+        add(day, 'Mañana', '10:00 AM', 'Trastes grandes', mOwner);
+
+        const tOwner = (day === 'Domingo' && isAvailable(schedules, 'papa', 'Tarde'))
+          ? 'papa'
+          : pickBest(rot, schedules, 'Tarde', loads, used);
+        used.push(tOwner);
+        add(day, 'Tarde', '4:30 PM', 'Trastes grandes', tOwner);
+
+        const nOwner = pickBest(rot, schedules, 'Noche', loads, used);
+        used.push(nOwner);
+        add(day, 'Noche', '9:30 PM', 'Trastes grandes', nOwner);
+      });
+
+      // Arena de gatos (2 veces al día)
+      DAYS.forEach((day, idx) => {
+        const offset = (idx + weekVariant) % CAT_CARE.length;
+        const catRot = [...CAT_CARE.slice(offset), ...CAT_CARE.slice(0, offset)];
+        const mCat = (day === 'Domingo' && isAvailable(schedules, 'papa', 'Mañana'))
+          ? 'papa'
+          : pickBest(catRot, schedules, 'Mañana', loads, [], CORE_SIX);
+        add(day, 'Mañana', '9:00 AM', 'Arena de gatos', mCat);
+
+        const nCat = pickBest(catRot, schedules, 'Noche', loads, [mCat], CORE_SIX);
+        add(day, 'Noche', '9:00 PM', 'Arena de gatos', nCat);
+      });
+
+      // Barrer áreas comunes
+      DAYS.forEach((day, idx) => {
+        if (day === 'Domingo') return;
+        const offset = (idx + weekVariant) % CORE_SIX.length;
+        const rot = [...CORE_SIX.slice(offset), ...CORE_SIX.slice(0, offset)].filter(id => id !== 'emmanuel');
+        add(day, 'Mañana', '11:30 AM', 'Barrer', pickBest(rot, schedules, 'Mañana', loads, [], CORE_SIX));
+      });
+
+      // Sala y comedor
+      DAYS.forEach((day, idx) => {
+        const offset = (idx + weekVariant + 1) % CORE_SIX.length;
+        const rot = [...CORE_SIX.slice(offset), ...CORE_SIX.slice(0, offset)];
+        add(day, 'Tarde', '5:30 PM', 'Sala y comedor', pickBest(rot, schedules, 'Tarde', loads));
+      });
+
+      // Baño diario
+      DAYS.forEach((day, idx) => {
+        const offset = (idx + weekVariant) % BATH_SHARED.length;
+        const bRot = [...BATH_SHARED.slice(offset), ...BATH_SHARED.slice(0, offset)];
+        add(day, 'Mañana', '11:00 AM', 'Baño diario', pickBest(bRot, schedules, 'Mañana', loads, [], CORE_SIX));
+      });
+
+      // Comida (L-S Mamá, Domingo en pareja)
+      const couple = SUNDAY_COUPLES[((weekVariant - 1) % 3) + 1];
+      DAYS.forEach(day => {
+        if (day === 'Domingo') {
+          couple.ids.forEach(cid => add(day, 'Tarde', '2:30 PM', 'Comida del domingo', cid, {
+            description: `Comida del domingo en pareja (${couple.label}) para que Mamá descanse.`
+          }));
+        } else {
+          add(day, 'Tarde', '2:30 PM', 'Comida', 'mama');
+        }
+      });
+
+      // Juguetes Amisadai
+      DAYS.forEach(day => {
+        add(day, 'Tarde', '7:00 PM', 'Juguetes', 'amisadai', { supervisors: ['beto', 'claudia'] });
+      });
+
+      // Tareas semanales
+      add('Miércoles', 'Semanal', '6:00 PM', 'Trapear', 'beto');
+      add('Sábado', 'Semanal', '6:00 PM', 'Trapear', 'joshua');
+      ['Lunes', 'Jueves', 'Domingo'].forEach(day => {
+        add(day, 'Semanal', '5:00 PM', 'Lavar ropa', pickBest(BATH_SHARED, schedules, 'Mañana', loads, [], CORE_SIX));
+      });
+      add('Miércoles', 'Semanal', '8:00 PM', 'Lavar ropa', 'claudia', { description: 'Ropa de Beto, Claudia y Amisadai.' });
+      add('Sábado', 'Semanal', '5:00 PM', 'Lavar ropa', 'beto', { description: 'Ropa de Beto, Claudia y Amisadai.' });
+      add('Sábado', 'Semanal', '12:00 PM', 'Cochera', 'papa');
+      add('Sábado', 'Semanal', '4:00 PM', 'Baño semanal', BATH_SHARED[(weekVariant - 1) % BATH_SHARED.length]);
+      add('Domingo', 'Semanal', '1:00 PM', 'Patio 1', 'emmanuel');
+      add('Domingo', 'Semanal', '1:00 PM', 'Patio 2', 'beto');
+      add('Domingo', 'Semanal', '1:00 PM', 'Patio 3', 'edwin');
+
+      return tasks;
+    }
+
+    function recalculateFromToday(newSchedules) {
+      const todayIdx = DAYS.indexOf(getTodayName());
+      const protectedTasks = [];
+      const toRecalc = [];
+
+      appState.tasks.forEach(t => {
+        const dayIdx = DAYS.indexOf(t.day);
+        const isPast = dayIdx !== -1 && dayIdx < todayIdx;
+        const isLocked = ['completed', 'review', 'overdue', 'failed_pool', 'open_pool', 'swap_pending'].includes(t.status);
+        if (isPast || isLocked || t.isExtra || t.fromDeserterId) {
+          protectedTasks.push(t);
+        } else {
+          toRecalc.push(t);
+        }
+      });
+
+      const loads = {};
+      FAMILY.forEach(p => { loads[p.id] = 0; });
+      protectedTasks.forEach(t => {
+        if (t.assigneeId && loads[t.assigneeId] !== undefined) loads[t.assigneeId] += 1;
+      });
+
+      let moved = 0;
+      const updated = toRecalc.map(t => {
+        if (t.assigneeId === 'amisadai' || (t.title === 'Comida' && t.day !== 'Domingo') || (t.title === 'Cochera' && t.assigneeId === 'papa') || t.title.startsWith('Patio ')) {
+          loads[t.assigneeId] = (loads[t.assigneeId] || 0) + 1;
+          return t;
+        }
+        let pool = CORE_SIX;
+        if (t.title === 'Arena de gatos') pool = CAT_CARE;
+        else if (t.title === 'Baño diario' || t.title === 'Baño semanal' || t.title === 'Lavar ropa') pool = BATH_SHARED;
+        else if (t.title === 'Barrer') pool = CORE_SIX.filter(id => id !== 'emmanuel');
+
+        const usedSameDay = protectedTasks
+          .filter(x => x.day === t.day && x.title === 'Trastes grandes' && t.title === 'Trastes grandes' && x.assigneeId)
+          .map(x => x.assigneeId);
+
+        const nextOwner = pickBest(pool, newSchedules, t.slot, loads, usedSameDay, CORE_SIX);
+        if (nextOwner !== t.assigneeId) moved++;
+        return { ...t, assigneeId: nextOwner, originalOwnerId: nextOwner };
+      });
+
+      appState.tasks = [...protectedTasks, ...updated];
+      return { protectedCount: protectedTasks.length, movedCount: moved };
+    }
+
+    // =========================================================================
+    // 5. MOTOR FINANCIERO: BALANCES, AUTO-DESCUENTO, PAGOS CON TARJETA / EFECTIVO
+    // =========================================================================
+    function addMovement(personId, type, amount, note, relatedPersonId = null) {
+      appState.movements.unshift({
+        id: 'mv-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+        personId,
+        type, // 'earning' | 'debt' | 'auto_deduct' | 'card_pay' | 'cash_pay' | 'transfer_pay' | 'withdrawal'
+        amount: Math.round((Number(amount) || 0) * 100) / 100,
+        note,
+        relatedPersonId,
+        createdAt: nowStamp()
+      });
+    }
+
+    function getBalance(pid) {
+      return Math.round(((Number(appState.balances[pid]) || 0)) * 100) / 100;
+    }
+
+    function getUnpaidObligations(pid) {
+      return appState.obligations.filter(o => o.debtorId === pid && (Number(o.amount) - Number(o.paid)) > 0.005);
+    }
+
+    function getPersonDebtUnpaid(pid) {
+      const sum = getUnpaidObligations(pid).reduce((s, o) => s + Math.max(0, Number(o.amount) - Number(o.paid)), 0);
+      return Math.round(sum * 100) / 100;
+    }
+
+    function getDebtBreakdownByBeneficiary(debtorId) {
+      const map = {};
+      getUnpaidObligations(debtorId).forEach(o => {
+        const rem = Math.max(0, Number(o.amount) - Number(o.paid));
+        if (rem <= 0.005) return;
+        map[o.beneficiaryId] = Math.round(((map[o.beneficiaryId] || 0) + rem) * 100) / 100;
+      });
+      return map;
+    }
+
+    function getTaskCost(pid) {
+      if (!pid) return 25;
+      const total = appState.tasks.filter(t => (t.assigneeId === pid || t.originalOwnerId === pid) && !t.fromDeserterId).length;
+      if (total <= 0) return 25;
+      return Math.round((BASE_POOL / total) * 100) / 100;
+    }
+
+    /**
+     * Crea una obligación de deuda y aplica DESCUENTO AUTOMÁTICO del balance
+     * si el deudor tiene saldo acumulado sin retirar.
+     */
+    function createDebtWithAutoOffset(debtorId, beneficiaryId, amount, reason, taskTitle = '', taskId = null) {
+      const totalAmt = Math.round((Number(amount) || 0) * 100) / 100;
+      if (totalAmt <= 0) return { paidFromBalance: 0, remaining: 0 };
+
+      const availBalance = getBalance(debtorId);
+      const autoOffset = Math.min(availBalance, totalAmt);
+      const remaining = Math.round((totalAmt - autoOffset) * 100) / 100;
+
+      const obl = {
+        id: 'ob-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+        debtorId,
+        beneficiaryId,
+        amount: totalAmt,
+        paid: Math.round(autoOffset * 100) / 100,
+        reason,
+        taskTitle,
+        taskId,
+        weekVariant: appState.weekVariant,
+        createdAt: nowStamp()
+      };
+      appState.obligations.unshift(obl);
+
+      if (autoOffset > 0) {
+        appState.balances[debtorId] = Math.round((availBalance - autoOffset) * 100) / 100;
+        appState.balances[beneficiaryId] = Math.round((getBalance(beneficiaryId) + autoOffset) * 100) / 100;
+        addMovement(debtorId, 'auto_deduct', -autoOffset, `Descuento automático por: ${reason}`, beneficiaryId);
+        addMovement(beneficiaryId, 'earning', autoOffset, `Cobro automático de ${getPersonName(debtorId)} (${reason})`, debtorId);
+      }
+
+      if (remaining > 0) {
+        addMovement(debtorId, 'debt', remaining, `Deuda generada: ${reason}`, beneficiaryId);
+      }
+
+      return { paidFromBalance: autoOffset, remaining };
+    }
+
+    /**
+     * Distribuye un pago (tarjeta, efectivo o transferencia) proporcionalmente
+     * entre todos los benefactores pendientes de un deudor.
+     */
+    function applyPaymentDistribution(debtorId, amountPaid, method) {
+      const pending = getUnpaidObligations(debtorId);
+      const totalDebt = getPersonDebtUnpaid(debtorId);
+      const payAmt = Math.min(totalDebt, Math.round((Number(amountPaid) || 0) * 100) / 100);
+      if (payAmt <= 0 || !pending.length) return [];
+
+      let leftToDistribute = payAmt;
+      const distributed = [];
+
+      pending.forEach((o, idx) => {
+        if (leftToDistribute <= 0.005) return;
+        const rem = Math.max(0, Number(o.amount) - Number(o.paid));
+        const isLast = idx === pending.length - 1;
+        const share = isLast
+          ? Math.min(rem, Math.round(leftToDistribute * 100) / 100)
+          : Math.min(rem, Math.round((payAmt * (rem / totalDebt)) * 100) / 100);
+
+        if (share <= 0) return;
+        o.paid = Math.round((Number(o.paid) + share) * 100) / 100;
+        leftToDistribute = Math.round((leftToDistribute - share) * 100) / 100;
+
+        appState.balances[o.beneficiaryId] = Math.round((getBalance(o.beneficiaryId) + share) * 100) / 100;
+        distributed.push({ beneficiaryId: o.beneficiaryId, amount: share });
+
+        const labelMethod = method === 'card' ? 'Tarjeta' : method === 'transfer' ? 'Transferencia' : 'Efectivo';
+        addMovement(o.beneficiaryId, 'earning', share, `Pago (${labelMethod}) recibido de ${getPersonName(debtorId)}`, debtorId);
+      });
+
+      const mvType = method === 'card' ? 'card_pay' : method === 'transfer' ? 'transfer_pay' : 'cash_pay';
+      const labelMethod = method === 'card' ? 'tarjeta' : method === 'transfer' ? 'transferencia' : 'efectivo';
+      addMovement(debtorId, mvType, -payAmt, `Abono con ${labelMethod} aplicado a ${distributed.length} benefactor(es)`);
+
+      return distributed;
+    }
+
+    /**
+     * Revisa automáticamente todas las tareas vencidas por fecha/hora
+     * y aplica el cobro proporcional o lo pasa a Mamá si era tarea libre.
+     */
+    function checkOverdueTasks(notify = false) {
+      if (!appState || !Array.isArray(appState.tasks)) return 0;
+      let changed = 0;
+
+      appState.tasks.forEach(t => {
+        if (!isTaskOverdue(t)) return;
+        if (t.assigneeId === 'mama' || t.assigneeId === 'amisadai') return;
+
+        if (t.fromDeserterId) {
+          t.status = 'failed_pool';
+          const amt = Number(t.bountyAmount) || 0;
+          if (amt > 0) {
+            appState.balances['mama'] = Math.round((getBalance('mama') + amt) * 100) / 100;
+            addMovement('mama', 'earning', amt, `Tarea libre vencida (${t.title}) — pasó directo a Mamá`, t.fromDeserterId);
+          }
+          appState.missedLog.unshift({
+            id: 'ml-' + Date.now() + '-' + changed,
+            taskTitle: t.title,
+            day: t.day,
+            dueTime: t.dueTime,
+            personId: t.assigneeId,
+            note: 'Tarea de desertor vencida (sin deuda al voluntario, pasó a Mamá)',
+            at: nowStamp()
+          });
+          changed++;
+        } else if (t.assigneeId) {
+          const charge = getTaskCost(t.assigneeId);
+          t.status = 'overdue';
+          const res = createDebtWithAutoOffset(
+            t.assigneeId,
+            'mama',
+            charge,
+            `Vencida: ${t.title} (${DAY_SHORT[t.day]} · ${t.dueTime})`,
+            t.title,
+            t.id
+          );
+          appState.missedLog.unshift({
+            id: 'ml-' + Date.now() + '-' + changed,
+            taskTitle: t.title,
+            day: t.day,
+            dueTime: t.dueTime,
+            personId: t.assigneeId,
+            note: res.paidFromBalance > 0
+              ? `Vencida · Se descontaron ${fmtMoney(res.paidFromBalance)} de su balance`
+              : `Vencida · Generó deuda de ${fmtMoney(charge)} a Mamá`,
+            at: nowStamp()
+          });
+          changed++;
+        }
+      });
+
+      if (changed > 0) {
+        safeSave();
+        if (notify) showToast(`${changed} tarea(s) vencida(s) procesadas automáticamente.`, 'warning');
+      }
+      return changed;
+    }
+
+    function createInitialState() {
+      const schedules = {};
+      const balances = {};
+      FAMILY.forEach(p => {
+        schedules[p.id] = { ...p.defaultAvail };
+        balances[p.id] = 0;
+      });
+      const weekVariant = detectWeekVariant();
+      return {
+        weekVariant,
+        tasks: generateWeeklyTasks(weekVariant, schedules),
+        swaps: [],
+        balances,
+        obligations: [],
+        movements: [],
+        missedLog: [],
+        deserters: [],
+        schedules,
+        nextWeekSchedules: null,
+        passwordHashes: buildInitialHashes()
+      };
+    }
+
+    function initAppState() {
+      const loaded = safeLoad();
+      if (loaded) {
+        if (!loaded.passwordHashes) loaded.passwordHashes = buildInitialHashes();
+        if (!loaded.balances) { loaded.balances = {}; FAMILY.forEach(p => { loaded.balances[p.id] = 0; }); }
+        if (!loaded.obligations) loaded.obligations = [];
+        if (!loaded.movements) loaded.movements = [];
+        if (!loaded.missedLog) loaded.missedLog = [];
+        if (!loaded.deserters) loaded.deserters = [];
+        if (!loaded.swaps) loaded.swaps = [];
+        appState = loaded;
+      } else {
+        appState = createInitialState();
+        safeSave();
+      }
+      checkOverdueTasks(false);
+    }
+
+    // =========================================================================
+    // 6. COMPONENTES VISUALES REUTILIZABLES
+    // =========================================================================
+    function hasDesertedThisWeek(pid) {
+      return appState.deserters.some(d => d.personId === pid && d.weekVariant === appState.weekVariant);
+    }
+
+    function renderAnimatedLogo(size = 44, interactive = true) {
+      return `
+        <div class="${interactive ? 'logo-interactive cursor-pointer' : ''} inline-flex items-center justify-center shrink-0" style="width:${size}px;height:${size}px;" aria-label="Logo Casa en Orden">
+          <svg viewBox="0 0 64 64" width="${size}" height="${size}" class="overflow-visible">
+            <g class="logo-rubber-box">
+              <rect x="6" y="6" width="52" height="52" rx="16" fill="#0F766E" />
+              <rect x="10" y="10" width="44" height="44" rx="13" fill="#14B8A6" fill-opacity="0.25" />
+            </g>
+            <path class="logo-check-path" d="M21 33.5 L29 41.5 L44 24.5" fill="none" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </div>
+      `;
+    }
+
+    function personPill(id) {
+      if (!id) return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border bg-amber-50 text-amber-800 border-amber-200">Libre</span>`;
+      const p = getPerson(id);
+      return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border whitespace-nowrap" style="background:${p.color};color:${p.text};border-color:${p.border};">${p.name}</span>`;
+    }
+
+    function avatar(id, size = 'sm') {
+      const p = getPerson(id);
+      const cls = size === 'sm' ? 'w-8 h-8 text-xs' : 'w-10 h-10 text-sm';
+      return `<span class="${cls} inline-flex items-center justify-center rounded-full font-bold border shrink-0" style="background:${p.color};color:${p.text};border-color:${p.border};">${p.initials}</span>`;
+    }
+
+    function statusBadge(status) {
+      const map = {
+        completed:    'bg-emerald-100 text-emerald-800|Completado',
+        review:       'bg-cyan-100 text-cyan-800|En revisión',
+        overdue:      'bg-rose-100 text-rose-800|Vencida / No realizada',
+        failed_pool:  'bg-orange-100 text-orange-800|Pasó a Mamá',
+        open_pool:    'bg-amber-100 text-amber-800|Libre',
+        swap_pending: 'bg-purple-100 text-purple-800|Cambio pend.',
+        pending:      'bg-slate-100 text-slate-600|Pendiente'
+      };
+      const [cls, txt] = (map[status] || map.pending).split('|');
+      return `<span class="px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap ${cls}">${txt}</span>`;
+    }
+
+    function showToast(msg, type = 'success') {
+      const box = document.getElementById('toast-container');
+      if (!box) return;
+      const cls = {
+        success: 'bg-emerald-600 text-white',
+        error:   'bg-rose-600 text-white',
+        warning: 'bg-amber-500 text-white',
+        info:    'bg-slate-800 text-white'
+      }[type] || 'bg-slate-800 text-white';
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto px-4 py-3 rounded-2xl shadow-lg text-sm font-medium animate-pop max-w-sm ${cls}`;
+      el.textContent = msg;
+      box.appendChild(el);
+      setTimeout(() => el.remove(), 3500);
+    }
+
+    function compressImage(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = reject;
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onerror = reject;
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            const maxW = 640;
+            const scale = Math.min(1, maxW / img.width);
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL('image/jpeg', 0.65));
+          };
+          img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    // =========================================================================
+    // 7. ACCIONES (LOGIN, TAREAS, DESERCIÓN, PAGOS, ADMIN)
+    // =========================================================================
+    window.selectLoginProfile = (id) => {
+      selectedLoginUserId = id;
+      showPassword = false;
+      render();
+      const input = document.getElementById('login-password');
+      if (input && !input.disabled) input.focus();
+    };
+
+    window.togglePasswordVisibility = () => {
+      showPassword = !showPassword;
+      const input = document.getElementById('login-password');
+      if (input) input.type = showPassword ? 'text' : 'password';
+      const btn = document.getElementById('toggle-pwd-btn');
+      if (btn) btn.textContent = showPassword ? 'Ocultar' : 'Ver';
+    };
+
+    window.handleLogin = (e) => {
+      if (e) e.preventDefault();
+      const uid = selectedLoginUserId;
+      const now = Date.now();
+      if ((lockoutUntil[uid] || 0) > now) {
+        showToast('Espera a que termine el bloqueo de seguridad.', 'error');
+        return;
+      }
+      const input = document.getElementById('login-password');
+      const pwd = input ? input.value : '';
+      if (!pwd) {
+        showToast('Escribe tu contraseña.', 'warning');
+        return;
+      }
+
+      if (sha256(pwd) === appState.passwordHashes[uid]) {
+        failedAttempts[uid] = 0;
+        lockoutUntil[uid] = 0;
+        currentUserId = uid;
+        activeTab = 'mi-hoy';
+        dailyFilterDay = getTodayName();
+        showPassword = false;
+        checkOverdueTasks(false);
+        render();
+        showToast(`¡Hola, ${getPersonName(uid)}!`);
+      } else {
+        failedAttempts[uid] = (failedAttempts[uid] || 0) + 1;
+        if (failedAttempts[uid] >= 3) {
+          lockoutUntil[uid] = Date.now() + 30000;
+          failedAttempts[uid] = 0;
+          showToast('3 intentos fallidos. Perfil bloqueado 30s.', 'error');
+          startLockoutCountdown();
+        } else {
+          showToast(`Contraseña incorrecta. Te quedan ${3 - failedAttempts[uid]} intento(s).`, 'error');
+        }
+        render();
+      }
+    };
+
+    function startLockoutCountdown() {
+      if (lockoutTimer) clearInterval(lockoutTimer);
+      lockoutTimer = setInterval(() => {
+        const active = Object.values(lockoutUntil).some(ts => ts > Date.now());
+        if (!active) { clearInterval(lockoutTimer); lockoutTimer = null; }
+        if (!currentUserId) render();
+      }, 1000);
+    }
+
+    window.logout = () => { currentUserId = null; modal = null; tempPhoto = null; tempChecks = {}; render(); };
+    window.setTab = (t) => { activeTab = t; checkOverdueTasks(false); render(); };
+    window.setAdminSubTab = (t) => { adminSubTab = t; render(); };
+    window.setDailyFilterDay = (d) => { dailyFilterDay = d; render(); };
+    window.closeModal = () => { modal = null; tempPhoto = null; tempChecks = {}; render(); };
+
+    window.openTaskDetail = (taskId) => {
+      tempPhoto = null;
+      tempChecks = {};
+      modal = { type: 'detail', data: { taskId } };
+      render();
+    };
+
+    window.toggleCheck = (taskId, idx, checked) => {
+      tempChecks[idx] = checked;
+      updateConfirmState(taskId);
+    };
+
+    function updateConfirmState(taskId) {
+      const t = appState.tasks.find(x => x.id === taskId);
+      const btn = document.getElementById('detail-confirm-btn');
+      if (!t || !btn) return;
+      const allChecked = (t.checklist || []).every((_, i) => !!tempChecks[i]);
+      btn.disabled = !(allChecked && !!tempPhoto);
+    }
+
+    window.onPhotoPicked = async (e, taskId) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        tempPhoto = await compressImage(file);
+        const img = document.getElementById('detail-photo-preview');
+        const ph = document.getElementById('detail-photo-placeholder');
+        if (img) { img.src = tempPhoto; img.classList.remove('hidden'); }
+        if (ph) ph.classList.add('hidden');
+        updateConfirmState(taskId);
+      } catch (err) {
+        showToast('No se pudo cargar la foto.', 'error');
+      }
+    };
+
+    window.confirmTaskWithPhoto = (taskId) => {
+      const t = appState.tasks.find(x => x.id === taskId);
+      if (!t || !tempPhoto) return;
+      t.status = 'review';
+      t.photo = tempPhoto;
+      t.completedAt = nowStamp();
+      t.rejectReason = null;
+      modal = null; tempPhoto = null; tempChecks = {};
+      safeSave();
+      render();
+      showToast('Foto enviada a revisión.');
+    };
+
+    // DESERCIÓN PROPORCIONAL EXACTA + AUTO-DESCUENTO DE BALANCE
+    window.openDesertModal = () => { modal = { type: 'desert', data: {} }; render(); };
+
+    window.confirmDesertWeek = () => {
+      const pid = currentUserId;
+      if (!pid || pid === 'amisadai' || hasDesertedThisWeek(pid)) { closeModal(); return; }
+
+      const allMine = appState.tasks.filter(t => (t.assigneeId === pid || t.originalOwnerId === pid) && !t.fromDeserterId);
+      const totalCount = allMine.length || 1;
+      const unitValue = Math.round((BASE_POOL / totalCount) * 100) / 100;
+      const pendingMine = appState.tasks.filter(t => t.assigneeId === pid && t.status === 'pending' && !t.fromDeserterId);
+      const pendingCount = pendingMine.length;
+      const debtAmount = Math.round((pendingCount * unitValue) * 100) / 100;
+
+      appState.deserters.push({
+        personId: pid,
+        weekVariant: appState.weekVariant,
+        totalTasks: totalCount,
+        pendingCount,
+        unitValue,
+        debtAmount,
+        date: nowStamp()
+      });
+
+      let offsetMsg = '';
+      if (debtAmount > 0) {
+        const res = createDebtWithAutoOffset(
+          pid,
+          'mama',
+          debtAmount,
+          `Deserción semanal (${pendingCount} de ${totalCount} pendientes)`
+        );
+        if (res.paidFromBalance > 0) {
+          offsetMsg = ` Se descontaron ${fmtMoney(res.paidFromBalance)} de tu balance.`;
+        }
+      }
+
+      pendingMine.forEach(t => {
+        t.fromDeserterId = pid;
+        t.assigneeId = null;
+        t.status = 'open_pool';
+        t.bountyAmount = unitValue;
+      });
+
+      modal = null;
+      safeSave();
+      render();
+      showToast(`Desertaste esta semana (${fmtMoney(debtAmount)}).${offsetMsg}`, 'warning');
+    };
+
+    window.claimPoolTask = (taskId) => {
+      const t = appState.tasks.find(x => x.id === taskId);
+      if (!t || t.status !== 'open_pool') return;
+      if (currentUserId === 'amisadai') return showToast('Solo mayores pueden tomar tareas libres.', 'warning');
+      if (currentUserId === t.fromDeserterId) return showToast('No puedes tomar tu propia tarea desertada.', 'warning');
+      t.assigneeId = currentUserId;
+      t.status = 'pending';
+      modal = null;
+      safeSave();
+      render();
+      showToast(`Tomaste "${t.title}". Al aprobarse ganas ${fmtMoney(t.bountyAmount)} en tu balance.`);
+    };
+
+    // CAMBIOS CON DOBLE ACEPTACIÓN
+    window.openSwapFromDetail = (taskId) => { modal = { type: 'swap', data: { taskId } }; render(); };
+
+    window.updateSwapTargetList = () => {
+      const toId = document.getElementById('swap-to-user')?.value;
+      const sel = document.getElementById('swap-to-task');
+      if (!sel || !toId) return;
+      const list = appState.tasks.filter(t => t.assigneeId === toId && t.status === 'pending' && !t.fromDeserterId);
+      sel.innerHTML = `<option value="">Solo cubrir mi turno</option>` +
+        list.map(t => `<option value="${t.id}">${DAY_SHORT[t.day]} · ${t.dueTime} — ${t.title}</option>`).join('');
+    };
+
+    window.submitSwap = (e) => {
+      e.preventDefault();
+      const fromTaskId = document.getElementById('swap-from-task').value;
+      const toUserId = document.getElementById('swap-to-user').value;
+      const toTaskId = document.getElementById('swap-to-task').value || null;
+      const reason = document.getElementById('swap-reason').value.trim() || 'No alcanzo en ese horario';
+      const ft = appState.tasks.find(t => t.id === fromTaskId);
+      if (!ft || !toUserId) return;
+      appState.swaps.unshift({
+        id: 'sw-' + Date.now(),
+        fromUserId: currentUserId,
+        toUserId,
+        fromTaskId,
+        toTaskId,
+        reason,
+        status: 'pending',
+        createdAt: nowStamp()
+      });
+      ft.status = 'swap_pending';
+      modal = null;
+      safeSave();
+      render();
+      showToast('Solicitud de cambio enviada.');
+    };
+
+    window.respondSwap = (swapId, accept) => {
+      const s = appState.swaps.find(x => x.id === swapId);
+      if (!s) return;
+      const ft = appState.tasks.find(t => t.id === s.fromTaskId);
+      const tt = s.toTaskId ? appState.tasks.find(t => t.id === s.toTaskId) : null;
+      if (accept) {
+        s.status = 'accepted';
+        if (ft && tt) {
+          const tmp = ft.assigneeId; ft.assigneeId = tt.assigneeId; tt.assigneeId = tmp;
+          ft.status = 'pending'; tt.status = 'pending';
+        } else if (ft) {
+          ft.assigneeId = s.toUserId; ft.status = 'pending';
+        }
+        showToast('Cambio aceptado.');
+      } else {
+        s.status = 'rejected';
+        if (ft && ft.status === 'swap_pending') ft.status = 'pending';
+        showToast('Cambio rechazado.', 'info');
+      }
+      safeSave();
+      render();
+    };
+
+    // PAGO CON TARJETA (DEUDOR)
+    window.openCardPayModal = () => { modal = { type: 'card-pay', data: {} }; render(); };
+
+    window.submitCardPayment = (e) => {
+      e.preventDefault();
+      const pid = currentUserId;
+      const totalDebt = getPersonDebtUnpaid(pid);
+      const amtInput = parseFloat(document.getElementById('card-pay-amount').value);
+      const holder = document.getElementById('card-holder').value.trim();
+      const last4Raw = document.getElementById('card-number').value.replace(/\D/g, '');
+      if (isNaN(amtInput) || amtInput <= 0) return showToast('Ingresa un monto válido.', 'warning');
+      if (amtInput > totalDebt + 0.01) return showToast(`El monto máximo a pagar es ${fmtMoney(totalDebt)}.`, 'warning');
+      if (!holder || last4Raw.length < 4) return showToast('Completa el titular y número de tarjeta (registro interno).', 'warning');
+
+      const dist = applyPaymentDistribution(pid, amtInput, 'card');
+      modal = null;
+      safeSave();
+      render();
+      const summary = dist.map(d => `${getPersonName(d.beneficiaryId)} (+${fmtMoney(d.amount)})`).join(', ');
+      showToast(`Pago registrado: ${summary}`);
+    };
+
+    // ADMIN: REVISIÓN, PAGOS EFECTIVO/TRANSFERENCIA, RETIROS, HORARIOS, EXTRAS, CLAVES
+    window.adminApprovePhoto = (taskId) => {
+      const t = appState.tasks.find(x => x.id === taskId);
+      if (!t) return;
+      t.status = 'completed';
+      if (t.fromDeserterId && Number(t.bountyAmount) > 0) {
+        const amt = Number(t.bountyAmount);
+        appState.balances[t.assigneeId] = Math.round((getBalance(t.assigneeId) + amt) * 100) / 100;
+        addMovement(t.assigneeId, 'earning', amt, `Rescate aprobado: ${t.title} (de ${getPersonName(t.fromDeserterId)})`, t.fromDeserterId);
+        showToast(`Aprobada. ${fmtMoney(amt)} sumados al balance de ${getPersonName(t.assigneeId)}.`);
+      } else {
+        showToast('Foto aprobada.');
+      }
+      safeSave();
+      render();
+    };
+
+    window.openRejectModal = (taskId) => { modal = { type: 'reject', data: { taskId } }; render(); };
+
+    window.submitRejectPhoto = (e) => {
+      e.preventDefault();
+      const t = appState.tasks.find(x => x.id === modal.data.taskId);
+      const reason = document.getElementById('reject-reason-input').value.trim() || 'Evidencia incompleta';
+      if (!t) return;
+      t.status = 'pending';
+      t.photo = null;
+      t.completedAt = null;
+      t.rejectReason = reason;
+      modal = null;
+      safeSave();
+      render();
+      showToast('Foto rechazada y regresada a pendiente.', 'warning');
+    };
+
+    window.adminSubmitCashPayment = (e, debtorId) => {
+      e.preventDefault();
+      const totalDebt = getPersonDebtUnpaid(debtorId);
+      const amt = parseFloat(document.getElementById(`cash-amt-${debtorId}`).value);
+      const method = document.getElementById(`cash-method-${debtorId}`).value;
+      if (isNaN(amt) || amt <= 0) return showToast('Ingresa un monto mayor a 0.', 'warning');
+      if (amt > totalDebt + 0.01) return showToast(`Máximo pendiente: ${fmtMoney(totalDebt)}.`, 'warning');
+
+      const dist = applyPaymentDistribution(debtorId, amt, method);
+      safeSave();
+      render();
+      const summary = dist.map(d => `${getPersonName(d.beneficiaryId)} (+${fmtMoney(d.amount)})`).join(', ');
+      showToast(`Abono aplicado: ${summary}`);
+    };
+
+    window.adminSubmitWithdrawal = (e) => {
+      e.preventDefault();
+      const pid = document.getElementById('wd-person').value;
+      const amt = parseFloat(document.getElementById('wd-amount').value);
+      const note = document.getElementById('wd-note').value.trim() || 'Retiro de saldo en efectivo';
+      const avail = getBalance(pid);
+      if (isNaN(amt) || amt <= 0) return showToast('Ingresa un monto válido.', 'warning');
+      if (amt > avail + 0.01) return showToast(`${getPersonName(pid)} solo tiene ${fmtMoney(avail)} disponibles.`, 'error');
+
+      appState.balances[pid] = Math.round((avail - amt) * 100) / 100;
+      addMovement(pid, 'withdrawal', -amt, note);
+      e.target.reset();
+      safeSave();
+      render();
+      showToast(`Retiro registrado: -${fmtMoney(amt)} del balance de ${getPersonName(pid)}.`);
+    };
+
+    window.saveAndRecalculateAll = () => {
+      const mode = document.querySelector('input[name="recalc-mode"]:checked')?.value || 'from-today';
+      const newSchedules = {};
+      FAMILY.forEach(p => {
+        newSchedules[p.id] = {
+          m: !!document.getElementById(`av-m-${p.id}`)?.checked,
+          t: !!document.getElementById(`av-t-${p.id}`)?.checked,
+          n: !!document.getElementById(`av-n-${p.id}`)?.checked,
+          note: (document.getElementById(`av-note-${p.id}`)?.value || '').trim() || p.defaultAvail.note
+        };
+      });
+
+      if (mode === 'next-week') {
+        appState.nextWeekSchedules = newSchedules;
+        lastRecalcMsg = 'Horario guardado para la próxima semana. La semana actual no se modificó.';
+        safeSave();
+        render();
+        showToast('Guardado para la próxima semana.', 'info');
+        return;
+      }
+
+      appState.schedules = newSchedules;
+      const res = recalculateFromToday(newSchedules);
+      lastRecalcMsg = `Se respetaron ${res.protectedCount} tareas ya hechas/pasadas y se redistribuyeron ${res.movedCount} pendientes.`;
+      safeSave();
+      render();
+      showToast('Horarios actualizados.');
+    };
+
+    window.adminAddExtra = (e) => {
+      e.preventDefault();
+      const title = document.getElementById('extra-title').value.trim();
+      const assigneeId = document.getElementById('extra-assignee').value;
+      const day = document.getElementById('extra-day').value;
+      const desc = document.getElementById('extra-desc').value.trim() || 'Tarea extra asignada.';
+      if (!title) return;
+      const isAmi = assigneeId === 'amisadai';
+      appState.tasks.push({
+        id: 'ex-' + Date.now(),
+        day, slot: 'Semanal', dueTime: '6:00 PM', title,
+        description: isAmi ? `${desc} (Supervisan Beto y Claudia)` : desc,
+        photoReq: 'Foto clara del resultado.',
+        checklist: ['Completé el trabajo extra'],
+        assigneeId, originalOwnerId: assigneeId, fromDeserterId: null, bountyAmount: 0,
+        isExtra: true, supervisors: isAmi ? ['beto', 'claudia'] : null,
+        status: 'pending', photo: null, completedAt: null, rejectReason: null
+      });
+      e.target.reset();
+      safeSave();
+      render();
+      showToast('Tarea extra asignada.');
+    };
+
+    window.adminChangePassword = (e, pid) => {
+      e.preventDefault();
+      const input = document.getElementById(`pwd-new-${pid}`);
+      const val = input ? input.value.trim() : '';
+      if (val.length < 6) return showToast('Mínimo 6 caracteres.', 'warning');
+      appState.passwordHashes[pid] = sha256(val);
+      input.value = '';
+      safeSave();
+      showToast(`Contraseña de ${getPersonName(pid)} actualizada.`);
+    };
+
+    // =========================================================================
+    // 8. VISTAS
+    // =========================================================================
+    function renderLogin() {
+      const sel = getPerson(selectedLoginUserId);
+      const lockSec = Math.max(0, Math.ceil(((lockoutUntil[sel.id] || 0) - Date.now()) / 1000));
+
+      return `
+        <div class="min-h-screen flex items-center justify-center p-4">
+          <div class="w-full max-w-md bg-white rounded-3xl shadow-xl border border-slate-200 p-6 sm:p-8 space-y-6 animate-pop">
+            <div class="flex flex-col items-center text-center gap-2.5">
+              ${renderAnimatedLogo(56, true)}
+              <div>
+                <h1 class="text-2xl font-extrabold text-slate-900 tracking-tight">Casa en Orden</h1>
+                <p class="text-xs text-slate-500 mt-0.5">Elige tu perfil e ingresa tu contraseña</p>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2">
+              ${FAMILY.map(p => {
+                const active = p.id === selectedLoginUserId;
+                return `
+                  <button type="button" onclick="selectLoginProfile('${p.id}')" class="p-2.5 rounded-2xl border-2 flex flex-col items-center gap-1 transition ${active ? 'border-teal-600 bg-teal-50/50 scale-[1.02]' : 'border-slate-100 hover:border-slate-300 bg-slate-50/50'}">
+                    ${avatar(p.id, 'sm')}
+                    <span class="text-[11px] font-bold text-slate-800 truncate w-full text-center">${p.name}</span>
+                  </button>`;
+              }).join('')}
+            </div>
+
+            <form onsubmit="handleLogin(event)" class="space-y-3">
+              <div class="flex items-center justify-between text-xs font-semibold text-slate-600">
+                <span>Perfil: ${personPill(sel.id)}</span>
+                ${lockSec > 0 ? `<span class="text-rose-600 font-bold">Bloqueado (${lockSec}s)</span>` : ''}
+              </div>
+              <div class="relative">
+                <input id="login-password" type="${showPassword ? 'text' : 'password'}" autocomplete="current-password" placeholder="Contraseña" ${lockSec > 0 ? 'disabled' : ''} class="w-full pl-4 pr-20 py-3 rounded-2xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100" required />
+                <button id="toggle-pwd-btn" type="button" onclick="togglePasswordVisibility()" class="absolute right-2 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-xl text-xs font-bold text-slate-500 hover:text-slate-800 hover:bg-slate-100">
+                  ${showPassword ? 'Ocultar' : 'Ver'}
+                </button>
+              </div>
+              <button type="submit" ${lockSec > 0 ? 'disabled' : ''} class="w-full py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-sm font-bold shadow-sm transition">
+                Entrar
+              </button>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderHeader() {
+      const user = getPerson(currentUserId);
+      const pendingSwaps = appState.swaps.filter(s => s.toUserId === user.id && s.status === 'pending').length;
+      const openPoolCount = appState.tasks.filter(t => t.status === 'open_pool').length;
+      const pendingReviews = isSupervisor(user.id) ? appState.tasks.filter(t => t.status === 'review').length : 0;
+
+      const tabs = [
+        { id: 'mi-hoy',  label: 'Mi Hoy' },
+        { id: 'diaria',  label: 'Diaria' },
+        { id: 'semanal', label: 'Semanal' },
+        { id: 'libres',  label: openPoolCount ? `Libres (${openPoolCount})` : 'Libres' },
+        { id: 'cambios', label: pendingSwaps ? `Cambios (${pendingSwaps})` : 'Cambios' }
+      ];
+      if (isSupervisor(user.id)) {
+        tabs.push({ id: 'admin', label: pendingReviews ? `Admin (${pendingReviews})` : 'Admin' });
+      }
+
+      return `
+        <header class="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200">
+          <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              ${renderAnimatedLogo(36, true)}
+              <div>
+                <div class="font-extrabold text-slate-900 text-sm leading-tight">Casa en Orden</div>
+                <div class="text-[11px] text-slate-500">Semana ${appState.weekVariant} · ${getTodayName()}</div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              ${personPill(user.id)}
+              <button onclick="logout()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700">Salir</button>
+            </div>
+          </div>
+          <nav class="max-w-6xl mx-auto px-4 pb-2 flex gap-1.5 overflow-x-auto no-scrollbar">
+            ${tabs.map(t => `
+              <button onclick="setTab('${t.id}')" class="px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${activeTab === t.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+                ${t.label}
+              </button>
+            `).join('')}
+          </nav>
+        </header>
+      `;
+    }
+
+    function renderTaskCard(t, showOwner = false) {
+      return `
+        <button type="button" onclick="openTaskDetail('${t.id}')" class="w-full text-left bg-white rounded-2xl border border-slate-200 p-4 shadow-sm hover:border-teal-400 transition flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="font-bold text-slate-900 text-sm sm:text-base truncate">${t.title}</div>
+            <div class="mt-1 flex items-center gap-2 flex-wrap">
+              <span class="text-[11px] font-semibold text-slate-500">${DAY_SHORT[t.day]} · ${t.dueTime}</span>
+              ${showOwner ? personPill(t.assigneeId) : ''}
+              ${t.isExtra ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800">Extra</span>` : ''}
+              ${t.fromDeserterId ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">+${fmtMoney(t.bountyAmount)}</span>` : ''}
+            </div>
+          </div>
+          <div class="shrink-0">${statusBadge(t.status)}</div>
+        </button>
+      `;
+    }
+
+    function renderGroupedTasks(list, showOwner = false) {
+      if (!list.length) {
+        return `<div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-sm text-slate-500">No hay quehaceres registrados para este filtro.</div>`;
+      }
+      return ['Mañana', 'Tarde', 'Noche', 'Semanal'].map(slot => {
+        const items = list.filter(t => t.slot === slot);
+        if (!items.length) return '';
+        return `
+          <div class="space-y-2.5">
+            <div class="text-xs font-extrabold uppercase tracking-wide text-slate-500 px-1">${slot}</div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">${items.map(t => renderTaskCard(t, showOwner)).join('')}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderMiHoy() {
+      const user = getPerson(currentUserId);
+      const today = getTodayName();
+      const mine = appState.tasks.filter(t => t.assigneeId === user.id && t.day === today);
+      const isParent = user.id === 'beto' || user.id === 'claudia';
+      const ami = isParent ? appState.tasks.filter(t => t.assigneeId === 'amisadai' && (t.day === today || t.isExtra)) : [];
+      const myBalance = getBalance(user.id);
+      const myDebt = getPersonDebtUnpaid(user.id);
+      const deserted = hasDesertedThisWeek(user.id);
+
+      return `
+        <div class="space-y-6 animate-pop">
+          <div class="rounded-3xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4" style="background:${user.color}66;border-color:${user.border};">
+            <div>
+              <div class="text-xs font-bold uppercase" style="color:${user.text};">${today} · Semana ${appState.weekVariant}</div>
+              <h2 class="text-2xl font-extrabold text-slate-900 mt-0.5">Tus quehaceres de hoy</h2>
+              <p class="text-xs sm:text-sm text-slate-600 mt-0.5">Toca cualquier tarea para ver el checklist y subir tu foto.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <div class="bg-white/90 border border-slate-200 px-4 py-2 rounded-2xl text-center">
+                <div class="text-[10px] uppercase font-bold text-slate-500">Mi balance</div>
+                <div class="text-lg font-extrabold text-emerald-700">${fmtMoney(myBalance)}</div>
+              </div>
+              <div class="bg-white/90 border ${myDebt > 0 ? 'border-rose-300' : 'border-slate-200'} px-4 py-2 rounded-2xl text-center">
+                <div class="text-[10px] uppercase font-bold text-slate-500">Mi deuda</div>
+                <div class="text-lg font-extrabold ${myDebt > 0 ? 'text-rose-600' : 'text-slate-700'}">${fmtMoney(myDebt)}</div>
+              </div>
+              ${myDebt > 0 ? `
+                <button onclick="openCardPayModal()" class="px-4 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition">
+                  Pagar deuda
+                </button>` : ''}
+            </div>
+          </div>
+
+          ${deserted ? `
+            <div class="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-sm text-rose-900">
+              Desertaste esta semana. Tus tareas pendientes pasaron a <strong>Libres</strong>.
+            </div>` : ''}
+
+          <div class="space-y-5">${renderGroupedTasks(mine, false)}</div>
+
+          ${isParent && ami.length ? `
+            <div class="space-y-2.5 pt-2">
+              <h3 class="text-xs font-extrabold uppercase tracking-wide text-amber-800 px-1">Supervisión de Amisadai</h3>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">${ami.map(t => renderTaskCard(t, true)).join('')}</div>
+            </div>` : ''}
+
+          ${user.id !== 'amisadai' && !deserted ? `
+            <div class="pt-3 border-t border-slate-200 flex justify-end">
+              <button onclick="openDesertModal()" class="px-4 py-2 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-xs font-bold transition">
+                Desertar esta semana
+              </button>
+            </div>` : ''}
+        </div>
+      `;
+    }
+
+    function renderDiaria() {
+      const selectedDay = dailyFilterDay || getTodayName();
+      const dayTasks = appState.tasks.filter(t => t.day === selectedDay);
+
+      return `
+        <div class="space-y-5 animate-pop">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-xl font-extrabold text-slate-900">Vista diaria</h2>
+              <p class="text-xs text-slate-500">Organizada por horario sin repetir el turno en el título.</p>
+            </div>
+            <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+              ${DAYS.map(d => `
+                <button onclick="setDailyFilterDay('${d}')" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${selectedDay === d ? 'bg-teal-700 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'}">
+                  ${DAY_SHORT[d]}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="space-y-5">${renderGroupedTasks(dayTasks, true)}</div>
+        </div>
+      `;
+    }
+
+    function renderSemanal() {
+      const rows = [
+        { label: 'Trastes grandes · Mañana', match: t => t.title === 'Trastes grandes' && t.slot === 'Mañana' },
+        { label: 'Trastes grandes · Tarde',  match: t => t.title === 'Trastes grandes' && t.slot === 'Tarde' },
+        { label: 'Trastes grandes · Noche',  match: t => t.title === 'Trastes grandes' && t.slot === 'Noche' },
+        { label: 'Arena de gatos · Mañana',  match: t => t.title === 'Arena de gatos' && t.slot === 'Mañana' },
+        { label: 'Arena de gatos · Noche',   match: t => t.title === 'Arena de gatos' && t.slot === 'Noche' },
+        { label: 'Barrer',                   match: t => t.title === 'Barrer' },
+        { label: 'Sala y comedor',           match: t => t.title === 'Sala y comedor' },
+        { label: 'Baño diario',              match: t => t.title === 'Baño diario' },
+        { label: 'Lavar ropa',               match: t => t.title === 'Lavar ropa' },
+        { label: 'Comida',                   match: t => t.title === 'Comida' || t.title === 'Comida del domingo' },
+        { label: 'Juguetes (Amisadai)',      match: t => t.title === 'Juguetes' }
+      ];
+
+      const couple = SUNDAY_COUPLES[((appState.weekVariant - 1) % 3) + 1];
+      const bathPerson = BATH_SHARED[(appState.weekVariant - 1) % BATH_SHARED.length];
+
+      return `
+        <div class="space-y-6 animate-pop">
+          <div>
+            <h2 class="text-xl font-extrabold text-slate-900">Tabla semanal — Semana ${appState.weekVariant}</h2>
+            <p class="text-xs text-slate-500">Toca cualquier nombre para abrir el detalle de la tarea.</p>
+          </div>
+
+          <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
+            <div class="overflow-x-auto">
+              <table class="w-full min-w-[780px] text-left text-xs">
+                <thead class="bg-slate-50 text-slate-600 uppercase text-[11px] border-b border-slate-200">
+                  <tr>
+                    <th class="p-3 font-extrabold sticky left-0 bg-slate-50 z-10">Quehacer</th>
+                    ${DAYS.map(d => `<th class="p-3 text-center font-extrabold ${d === getTodayName() ? 'bg-teal-50 text-teal-800' : ''}">${DAY_SHORT[d]}</th>`).join('')}
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${rows.map(r => `
+                    <tr>
+                      <td class="p-3 font-bold text-slate-800 sticky left-0 bg-white z-10 whitespace-nowrap">${r.label}</td>
+                      ${DAYS.map(d => {
+                        const cellTasks = appState.tasks.filter(t => t.day === d && r.match(t));
+                        return `
+                          <td class="p-2 text-center align-middle ${d === getTodayName() ? 'bg-teal-50/30' : ''}">
+                            ${cellTasks.length === 0
+                              ? `<span class="text-slate-300">—</span>`
+                              : `<div class="flex flex-col items-center gap-1">${cellTasks.map(ct => `
+                                  <button type="button" onclick="openTaskDetail('${ct.id}')" class="hover:scale-105 transition ${ct.status === 'completed' ? 'opacity-60 line-through' : ''}">
+                                    ${personPill(ct.assigneeId)}
+                                  </button>
+                                `).join('')}</div>`
+                            }
+                          </td>
+                        `;
+                      }).join('')}
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-1.5">
+              <div class="text-[11px] font-extrabold uppercase text-teal-700">Trapear</div>
+              <div class="text-xs text-slate-700">Miércoles: ${personPill('beto')}</div>
+              <div class="text-xs text-slate-700">Sábado: ${personPill('joshua')}</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-1.5">
+              <div class="text-[11px] font-extrabold uppercase text-amber-700">Cochera y 3 patios</div>
+              <div class="text-xs text-slate-700">Cochera (Sáb): ${personPill('papa')}</div>
+              <div class="text-xs text-slate-700">Patios (Dom): ${personPill('emmanuel')} ${personPill('beto')} ${personPill('edwin')}</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-1.5">
+              <div class="text-[11px] font-extrabold uppercase text-purple-700">Comida del domingo</div>
+              <div class="text-xs text-slate-700">Pareja en turno: <strong>${couple.label}</strong></div>
+              <div class="text-[11px] text-slate-500">Para que Mamá descanse los domingos.</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-1.5">
+              <div class="text-[11px] font-extrabold uppercase text-slate-600">Baños y cuartos</div>
+              <div class="text-xs text-slate-700">Baño compartido (Sem ${appState.weekVariant}): ${personPill(bathPerson)}</div>
+              <div class="text-[11px] text-slate-500">Papás y Beto/Claudia el suyo · Cuartos: c/u.</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderLibres() {
+      const openPool = appState.tasks.filter(t => t.status === 'open_pool');
+      const takenPool = appState.tasks.filter(t => t.fromDeserterId && t.status !== 'open_pool');
+
+      return `
+        <div class="space-y-6 animate-pop">
+          <div class="bg-amber-50 border border-amber-200 rounded-3xl p-5">
+            <h2 class="text-xl font-extrabold text-amber-900">Quehaceres libres</h2>
+            <p class="text-xs sm:text-sm text-amber-800 mt-1">
+              Si alguien desertó esta semana, aquí aparecen sus tareas pendientes. Si agarras una y aprueban tu foto, se suma a tu <strong>balance</strong>. Si no la alcanzas a hacer, no te genera deuda.
+            </p>
+          </div>
+
+          <div class="space-y-3">
+            ${openPool.length === 0
+              ? `<div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-sm text-slate-500">No hay tareas libres por el momento.</div>`
+              : `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  ${openPool.map(t => `
+                    <div class="bg-white rounded-2xl border border-amber-200 p-4 shadow-sm flex flex-col justify-between gap-3">
+                      <div>
+                        <div class="flex items-start justify-between gap-2">
+                          <div class="font-bold text-slate-900 text-base">${t.title}</div>
+                          <span class="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-800">+${fmtMoney(t.bountyAmount)}</span>
+                        </div>
+                        <div class="text-xs text-slate-500 mt-1">${DAY_SHORT[t.day]} · ${t.dueTime} · De ${getPersonName(t.fromDeserterId)}</div>
+                        <p class="text-xs text-slate-600 mt-2">${t.description}</p>
+                      </div>
+                      <button onclick="claimPoolTask('${t.id}')" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition">
+                        Agarrar tarea
+                      </button>
+                    </div>
+                  `).join('')}
+                </div>`
+            }
+          </div>
+
+          ${takenPool.length ? `
+            <div class="space-y-2.5 pt-2">
+              <h3 class="text-xs font-extrabold uppercase text-slate-500 px-1">Ya tomadas</h3>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">${takenPool.map(t => renderTaskCard(t, true)).join('')}</div>
+            </div>` : ''}
+        </div>
+      `;
+    }
+
+    function renderCambios() {
+      const incoming = appState.swaps.filter(s => s.toUserId === currentUserId && s.status === 'pending');
+      const sent = appState.swaps.filter(s => s.fromUserId === currentUserId);
+
+      return `
+        <div class="space-y-6 max-w-3xl animate-pop">
+          <div class="space-y-3">
+            <h2 class="text-lg font-extrabold text-slate-900">Solicitudes recibidas (${incoming.length})</h2>
+            ${incoming.length === 0
+              ? `<div class="bg-white rounded-2xl border border-slate-200 p-5 text-sm text-slate-500">No tienes solicitudes de cambio pendientes.</div>`
+              : incoming.map(s => {
+                  const ft = appState.tasks.find(t => t.id === s.fromTaskId);
+                  const tt = s.toTaskId ? appState.tasks.find(t => t.id === s.toTaskId) : null;
+                  return `
+                    <div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2">
+                      <div class="text-sm font-bold text-amber-900">${getPersonName(s.fromUserId)} pide cambio</div>
+                      <div class="text-xs text-slate-700">Su tarea: <strong>${ft ? `${ft.title} (${DAY_SHORT[ft.day]} · ${ft.dueTime})` : 'Tarea'}</strong> · Por: <strong>${tt ? `${tt.title} (${DAY_SHORT[tt.day]})` : 'Solo cubrir'}</strong></div>
+                      <div class="text-xs italic text-slate-600">"${s.reason}"</div>
+                      <div class="flex gap-2 pt-1">
+                        <button onclick="respondSwap('${s.id}', true)" class="flex-1 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Aceptar</button>
+                        <button onclick="respondSwap('${s.id}', false)" class="flex-1 py-2 rounded-xl bg-white border border-slate-300 text-xs font-bold">Rechazar</button>
+                      </div>
+                    </div>`;
+                }).join('')
+            }
+          </div>
+
+          <div class="space-y-2.5">
+            <h3 class="text-sm font-extrabold text-slate-700">Mis solicitudes enviadas</h3>
+            ${sent.length === 0
+              ? `<div class="bg-white rounded-2xl border border-slate-200 p-4 text-xs text-slate-500">Aún no has pedido cambios.</div>`
+              : sent.map(s => {
+                  const ft = appState.tasks.find(t => t.id === s.fromTaskId);
+                  const cls = s.status === 'accepted' ? 'bg-emerald-100 text-emerald-800' : s.status === 'rejected' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800';
+                  return `
+                    <div class="bg-white rounded-2xl border border-slate-200 p-3 flex items-center justify-between gap-2 text-xs">
+                      <div>A ${personPill(s.toUserId)} · <strong>${ft ? ft.title : 'Tarea'}</strong></div>
+                      <span class="px-2 py-0.5 rounded-full font-bold ${cls}">${s.status === 'accepted' ? 'Aceptado' : s.status === 'rejected' ? 'Rechazado' : 'Pendiente'}</span>
+                    </div>`;
+                }).join('')
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdmin() {
+      const subTabs = [
+        { id: 'revision', label: 'Revisión de fotos' },
+        { id: 'balances', label: 'Balances y Pagos' },
+        { id: 'horarios', label: 'Horarios y Recálculo' },
+        { id: 'extras',   label: 'Extras y Resumen' }
+      ];
+      if (currentUserId === 'giovanni') subTabs.push({ id: 'claves', label: 'Contraseñas' });
+
+      let content = '';
+
+      if (adminSubTab === 'revision') {
+        const reviews = appState.tasks.filter(t => t.status === 'review');
+        content = reviews.length === 0
+          ? `<div class="bg-white rounded-3xl border border-slate-200 p-8 text-center text-sm text-slate-500">No hay fotos pendientes de revisión.</div>`
+          : `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              ${reviews.map(t => `
+                <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
+                  ${t.photo ? `<img src="${t.photo}" class="w-full h-56 object-cover bg-slate-100" />` : `<div class="h-40 bg-slate-100 flex items-center justify-center text-xs text-slate-400">Sin imagen</div>`}
+                  <div class="p-4 space-y-3">
+                    <div class="flex items-start justify-between gap-2">
+                      <div>
+                        <div class="font-bold text-slate-900">${t.title}</div>
+                        <div class="text-xs text-slate-500">${DAY_SHORT[t.day]} · ${t.dueTime} · ${t.completedAt || ''}</div>
+                      </div>
+                      ${personPill(t.assigneeId)}
+                    </div>
+                    <div class="flex gap-2">
+                      <button onclick="adminApprovePhoto('${t.id}')" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Aprobar</button>
+                      <button onclick="openRejectModal('${t.id}')" class="flex-1 py-2.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold">Rechazar</button>
+                    </div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>`;
+      } else if (adminSubTab === 'balances') {
+        const debtors = FAMILY.filter(p => getPersonDebtUnpaid(p.id) > 0);
+        content = `
+          <div class="space-y-5">
+            <!-- Balances por integrante -->
+            <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden">
+              <div class="p-4 border-b border-slate-100 flex items-center justify-between">
+                <h3 class="font-bold text-sm text-slate-900">Balances disponibles (sin retirar) y deudas</h3>
+                <span class="text-xs text-slate-500">El balance se descuenta solo ante nuevas deudas</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-4">
+                ${FAMILY.filter(p => p.id !== 'amisadai').map(p => {
+                  const bal = getBalance(p.id);
+                  const debt = getPersonDebtUnpaid(p.id);
+                  return `
+                    <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs">
+                      ${personPill(p.id)}
+                      <div class="text-right">
+                        <div class="font-extrabold text-emerald-700">Saldo: ${fmtMoney(bal)}</div>
+                        <div class="font-bold ${debt > 0 ? 'text-rose-600' : 'text-slate-400'}">Deuda: ${fmtMoney(debt)}</div>
+                      </div>
+                    </div>`;
+                }).join('')}
+              </div>
+            </div>
+
+            <!-- Registrar pago en efectivo o transferencia (parcial o total) -->
+            <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden">
+              <div class="p-4 border-b border-slate-100 font-bold text-sm text-slate-900">Registrar pago recibido (Efectivo o Transferencia)</div>
+              ${debtors.length === 0
+                ? `<div class="p-6 text-center text-xs text-slate-500">Nadie tiene deudas pendientes en este momento.</div>`
+                : `<div class="divide-y divide-slate-100">
+                    ${debtors.map(p => {
+                      const total = getPersonDebtUnpaid(p.id);
+                      const bd = getDebtBreakdownByBeneficiary(p.id);
+                      const bdTxt = Object.entries(bd).map(([bid, amt]) => `${getPersonName(bid)}: ${fmtMoney(amt)}`).join(' · ');
+                      return `
+                        <form onsubmit="adminSubmitCashPayment(event, '${p.id}')" class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                          <div>
+                            <div class="flex items-center gap-2">${personPill(p.id)} <strong class="text-rose-600">Debe ${fmtMoney(total)}</strong></div>
+                            <div class="text-[11px] text-slate-500 mt-1">Benefactores: ${bdTxt}</div>
+                          </div>
+                          <div class="flex flex-wrap items-center gap-2">
+                            <input id="cash-amt-${p.id}" type="number" step="0.01" min="1" max="${total}" placeholder="Monto" class="w-24 px-2.5 py-2 rounded-xl border border-slate-300" required />
+                            <select id="cash-method-${p.id}" class="px-2.5 py-2 rounded-xl border border-slate-300 bg-white">
+                              <option value="cash">Efectivo</option>
+                              <option value="transfer">Transferencia</option>
+                            </select>
+                            <button type="submit" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Aplicar pago</button>
+                          </div>
+                        </form>`;
+                    }).join('')}
+                  </div>`
+              }
+            </div>
+
+            <!-- Registrar retiro de balance -->
+            <div class="bg-white rounded-3xl border border-slate-200 p-4 space-y-3">
+              <div class="font-bold text-sm text-slate-900">Registrar retiro de balance</div>
+              <form onsubmit="adminSubmitWithdrawal(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+                <select id="wd-person" class="px-3 py-2.5 rounded-xl border border-slate-300 bg-white">
+                  ${FAMILY.filter(p => p.id !== 'amisadai').map(p => `<option value="${p.id}">${p.name} (${fmtMoney(getBalance(p.id))})</option>`).join('')}
+                </select>
+                <input id="wd-amount" type="number" step="0.01" min="1" placeholder="Monto a retirar" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
+                <input id="wd-note" type="text" placeholder="Nota (ej. Retiro en efectivo)" class="px-3 py-2.5 rounded-xl border border-slate-300" />
+                <button type="submit" class="py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">Registrar retiro</button>
+              </form>
+            </div>
+
+            <!-- Libro de movimientos -->
+            <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden">
+              <div class="p-4 border-b border-slate-100 font-bold text-sm text-slate-900">Historial de movimientos</div>
+              ${appState.movements.length === 0
+                ? `<div class="p-6 text-center text-xs text-slate-500">Sin movimientos registrados todavía.</div>`
+                : `<div class="divide-y divide-slate-100 max-h-80 overflow-y-auto">
+                    ${appState.movements.map(m => `
+                      <div class="p-3.5 flex items-center justify-between gap-3 text-xs">
+                        <div>
+                          <div class="flex items-center gap-2">${personPill(m.personId)} <span class="text-slate-700 font-medium">${m.note}</span></div>
+                          <div class="text-[10px] text-slate-400 mt-0.5">${m.createdAt}</div>
+                        </div>
+                        <span class="font-extrabold whitespace-nowrap ${m.amount >= 0 ? 'text-emerald-700' : 'text-rose-600'}">
+                          ${m.amount >= 0 ? '+' : ''}${fmtMoney(m.amount)}
+                        </span>
+                      </div>
+                    `).join('')}
+                  </div>`
+              }
+            </div>
+          </div>
+        `;
+      } else if (adminSubTab === 'horarios') {
+        content = `
+          <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden">
+            <div class="p-4 border-b border-slate-100 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Disponibilidad por integrante</h3>
+                  <p class="text-[11px] text-slate-500">Marca en qué turnos puede cada persona.</p>
+                </div>
+                <button onclick="saveAndRecalculateAll()" class="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold">Guardar y recalcular</button>
+              </div>
+              <div class="flex flex-wrap gap-3 text-xs bg-slate-50 border border-slate-200 rounded-2xl p-3">
+                <label class="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                  <input type="radio" name="recalc-mode" value="from-today" checked class="w-4 h-4 text-teal-600" />
+                  <span>Aplicar desde hoy (respetar avance)</span>
+                </label>
+                <label class="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                  <input type="radio" name="recalc-mode" value="next-week" class="w-4 h-4 text-teal-600" />
+                  <span>Aplicar desde la próxima semana</span>
+                </label>
+              </div>
+              ${lastRecalcMsg ? `<div class="bg-cyan-50 border border-cyan-200 text-cyan-900 text-xs rounded-2xl p-3">${lastRecalcMsg}</div>` : ''}
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full min-w-[600px] text-left text-xs">
+                <thead class="bg-slate-50 uppercase text-slate-500">
+                  <tr>
+                    <th class="p-3">Persona</th>
+                    <th class="p-3 text-center">Mañana</th>
+                    <th class="p-3 text-center">Tarde</th>
+                    <th class="p-3 text-center">Noche</th>
+                    <th class="p-3">Nota</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${FAMILY.map(p => {
+                    const av = appState.schedules[p.id] || p.defaultAvail;
+                    return `
+                      <tr>
+                        <td class="p-3">${personPill(p.id)}</td>
+                        <td class="p-3 text-center"><input id="av-m-${p.id}" type="checkbox" ${av.m ? 'checked' : ''} class="w-4 h-4" /></td>
+                        <td class="p-3 text-center"><input id="av-t-${p.id}" type="checkbox" ${av.t ? 'checked' : ''} class="w-4 h-4" /></td>
+                        <td class="p-3 text-center"><input id="av-n-${p.id}" type="checkbox" ${av.n ? 'checked' : ''} class="w-4 h-4" /></td>
+                        <td class="p-3"><input id="av-note-${p.id}" type="text" value="${av.note || ''}" class="w-full px-2 py-1 rounded-lg border border-slate-200" /></td>
+                      </tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      } else if (adminSubTab === 'extras') {
+        const completed = appState.tasks.filter(t => t.status === 'completed').length;
+        const overdue = appState.tasks.filter(t => t.status === 'overdue' || t.status === 'failed_pool').length;
+        const pending = appState.tasks.filter(t => t.status === 'pending').length;
+
+        content = `
+          <div class="space-y-4">
+            <div class="grid grid-cols-3 gap-3">
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 text-center">
+                <div class="text-2xl font-extrabold text-emerald-700">${completed}</div>
+                <div class="text-[11px] font-bold text-slate-500 uppercase">Completadas</div>
+              </div>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 text-center">
+                <div class="text-2xl font-extrabold text-slate-800">${pending}</div>
+                <div class="text-[11px] font-bold text-slate-500 uppercase">Pendientes</div>
+              </div>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 text-center">
+                <div class="text-2xl font-extrabold text-rose-600">${overdue}</div>
+                <div class="text-[11px] font-bold text-slate-500 uppercase">Vencidas</div>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-3xl border border-slate-200 p-5">
+              <h3 class="font-bold text-slate-900 text-sm mb-3">Crear tarea extra</h3>
+              <form onsubmit="adminAddExtra(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+                <input id="extra-title" type="text" placeholder="Ej. Limpiar ventana rayada" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
+                <select id="extra-assignee" class="px-3 py-2.5 rounded-xl border border-slate-300 bg-white">${FAMILY.map(p => `<option value="${p.id}">${p.name}${p.id === 'amisadai' ? ' (Beto y Claudia)' : ''}</option>`).join('')}</select>
+                <select id="extra-day" class="px-3 py-2.5 rounded-xl border border-slate-300 bg-white">${DAYS.map(d => `<option value="${d}" ${d === getTodayName() ? 'selected' : ''}>${d}</option>`).join('')}</select>
+                <button type="submit" class="py-2.5 rounded-xl bg-slate-900 text-white font-bold">Asignar</button>
+                <input id="extra-desc" type="text" placeholder="Detalle opcional" class="sm:col-span-2 lg:col-span-4 px-3 py-2 rounded-xl border border-slate-200" />
+              </form>
+            </div>
+
+            <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden">
+              <div class="p-4 border-b border-slate-100 font-bold text-sm text-slate-900">Registro automático de tareas vencidas</div>
+              ${appState.missedLog.length === 0
+                ? `<div class="p-6 text-center text-xs text-slate-500">Sin tareas vencidas registradas.</div>`
+                : `<div class="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                    ${appState.missedLog.map(m => `
+                      <div class="p-3.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                        <div>${personPill(m.personId)} <strong>${m.taskTitle}</strong> (${DAY_SHORT[m.day]} · ${m.dueTime})</div>
+                        <div class="text-slate-500">${m.note}</div>
+                      </div>
+                    `).join('')}
+                  </div>`
+              }
+            </div>
+          </div>
+        `;
+      } else if (adminSubTab === 'claves' && currentUserId === 'giovanni') {
+        content = `
+          <div class="bg-white rounded-3xl border border-slate-200 divide-y divide-slate-100">
+            ${FAMILY.map(p => `
+              <form onsubmit="adminChangePassword(event, '${p.id}')" class="p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+                ${personPill(p.id)}
+                <div class="flex gap-2 flex-1 max-w-xs">
+                  <input id="pwd-new-${p.id}" type="text" placeholder="Nueva contraseña (mín. 6)" class="flex-1 px-3 py-2 rounded-xl border border-slate-300" required />
+                  <button type="submit" class="px-3 py-2 rounded-xl bg-slate-900 text-white font-bold">Guardar</button>
+                </div>
+              </form>
+            `).join('')}
+          </div>
+        `;
+      }
+
+      return `
+        <div class="space-y-4 animate-pop">
+          <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+            ${subTabs.map(st => `
+              <button onclick="setAdminSubTab('${st.id}')" class="px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${adminSubTab === st.id ? 'bg-teal-700 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'}">
+                ${st.label}
+              </button>
+            `).join('')}
+          </div>
+          ${content}
+        </div>
+      `;
+    }
+
+    function renderModal() {
+      if (!modal) return '';
+
+      if (modal.type === 'detail') {
+        const t = appState.tasks.find(x => x.id === modal.data.taskId);
+        if (!t) return '';
+        const isOpenPool = t.status === 'open_pool';
+        const isOwner = t.assigneeId === currentUserId || ((currentUserId === 'beto' || currentUserId === 'claudia') && t.assigneeId === 'amisadai');
+        const canSubmit = isOwner && t.status === 'pending';
+
+        return `
+          <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+            <div class="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl animate-pop space-y-4 max-h-[90vh] overflow-y-auto" onclick="event.stopPropagation()">
+              <div class="flex justify-between items-start gap-2">
+                <div>
+                  <div class="text-xs font-semibold text-slate-400 uppercase">${DAY_SHORT[t.day]} · ${t.dueTime}</div>
+                  <h3 class="text-xl font-extrabold text-slate-900">${t.title}</h3>
+                </div>
+                ${statusBadge(t.status)}
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                ${personPill(t.assigneeId)}
+                ${t.fromDeserterId ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">+${fmtMoney(t.bountyAmount)}</span>` : ''}
+              </div>
+
+              ${t.rejectReason ? `<div class="bg-rose-50 border border-rose-200 rounded-2xl p-3 text-xs text-rose-800"><strong>Motivo del rechazo:</strong> ${t.rejectReason}</div>` : ''}
+
+              <div class="bg-slate-50 rounded-2xl p-3.5 text-sm text-slate-700 border border-slate-100 space-y-1.5">
+                <p>${t.description}</p>
+                <p class="text-xs text-teal-800 font-semibold">📸 ${t.photoReq}</p>
+              </div>
+
+              ${canSubmit ? `
+                <div class="space-y-2">
+                  <div class="text-xs font-bold text-slate-700">Marca cada punto antes de enviar:</div>
+                  ${(t.checklist || []).map((item, idx) => `
+                    <label class="flex items-start gap-2 text-xs text-slate-700 bg-slate-50 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
+                      <input type="checkbox" onchange="toggleCheck('${t.id}', ${idx}, this.checked)" class="mt-0.5 w-4 h-4 rounded" />
+                      <span>${item}</span>
+                    </label>
+                  `).join('')}
+                </div>
+                <label class="block border-2 border-dashed border-slate-300 rounded-2xl p-4 text-center cursor-pointer hover:bg-slate-50">
+                  <input type="file" accept="image/*" capture="environment" class="hidden" onchange="onPhotoPicked(event, '${t.id}')" />
+                  <img id="detail-photo-preview" class="hidden w-full max-h-52 object-cover rounded-xl mx-auto" />
+                  <div id="detail-photo-placeholder">
+                    <div class="text-2xl">📸</div>
+                    <div class="text-xs font-bold text-slate-700">Subir o tomar foto</div>
+                  </div>
+                </label>
+              ` : t.photo ? `<img src="${t.photo}" class="w-full max-h-60 object-cover rounded-2xl border border-slate-200" />` : ''}
+
+              <div class="flex flex-col gap-2">
+                ${isOpenPool && currentUserId !== 'amisadai' && currentUserId !== t.fromDeserterId ? `
+                  <button onclick="claimPoolTask('${t.id}')" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold">Agarrar tarea (+${fmtMoney(t.bountyAmount)})</button>
+                ` : ''}
+                ${canSubmit ? `
+                  <button id="detail-confirm-btn" onclick="confirmTaskWithPhoto('${t.id}')" disabled class="w-full py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white text-sm font-bold">Enviar a revisión</button>
+                  ${!t.fromDeserterId ? `<button onclick="openSwapFromDetail('${t.id}')" class="w-full py-2.5 rounded-xl bg-purple-50 text-purple-800 border border-purple-200 text-sm font-bold">Pedir cambio</button>` : ''}
+                ` : ''}
+                <button onclick="closeModal()" class="w-full py-2.5 rounded-xl bg-slate-100 text-slate-700 text-sm font-semibold">Cerrar</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (modal.type === 'card-pay') {
+        const total = getPersonDebtUnpaid(currentUserId);
+        const bd = getDebtBreakdownByBeneficiary(currentUserId);
+        const bdItems = Object.entries(bd).map(([bid, amt]) => `<div class="flex justify-between"><span>${getPersonName(bid)}</span><strong>${fmtMoney(amt)}</strong></div>`).join('');
+
+        return `
+          <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+            <form onsubmit="submitCardPayment(event)" class="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl animate-pop space-y-4" onclick="event.stopPropagation()">
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900">Pagar deuda con tarjeta</h3>
+                <p class="text-[11px] text-slate-500">Registro interno familiar — no se almacenan datos bancarios ni CVV reales.</p>
+              </div>
+
+              <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 text-xs space-y-1.5">
+                <div class="flex justify-between text-slate-600"><span>Total pendiente</span><strong class="text-rose-600 text-sm">${fmtMoney(total)}</strong></div>
+                <div class="border-t border-slate-200 pt-1.5 space-y-1 text-slate-700">
+                  <div class="text-[10px] uppercase font-bold text-slate-400">Se repartirá a</div>
+                  ${bdItems}
+                </div>
+              </div>
+
+              <div class="space-y-2.5 text-xs">
+                <div>
+                  <label class="font-bold text-slate-700">Monto a pagar</label>
+                  <input id="card-pay-amount" type="number" step="0.01" min="1" max="${total}" value="${total}" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-bold" required />
+                </div>
+                <div>
+                  <label class="font-bold text-slate-700">Titular de la tarjeta</label>
+                  <input id="card-holder" type="text" placeholder="Nombre como aparece en la tarjeta" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-300" required />
+                </div>
+                <div>
+                  <label class="font-bold text-slate-700">Número de tarjeta (solo referencia)</label>
+                  <input id="card-number" type="text" maxlength="19" placeholder="0000 0000 0000 0000" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-300" required />
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <input type="text" maxlength="5" placeholder="MM/AA" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
+                  <input type="text" maxlength="4" placeholder="CVV (no se guarda)" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
+                </div>
+              </div>
+
+              <div class="flex gap-2 pt-1">
+                <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Cancelar</button>
+                <button type="submit" class="flex-1 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold">Confirmar pago</button>
+              </div>
+            </form>
+          </div>
+        `;
+      }
+
+      if (modal.type === 'desert') {
+        const allMine = appState.tasks.filter(t => (t.assigneeId === currentUserId || t.originalOwnerId === currentUserId) && !t.fromDeserterId);
+        const totalCount = allMine.length || 1;
+        const unitVal = Math.round((BASE_POOL / totalCount) * 100) / 100;
+        const pendingMine = appState.tasks.filter(t => t.assigneeId === currentUserId && t.status === 'pending' && !t.fromDeserterId);
+        const debtEst = Math.round((pendingMine.length * unitVal) * 100) / 100;
+        const bal = getBalance(currentUserId);
+        return `
+          <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+            <div class="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl animate-pop space-y-4" onclick="event.stopPropagation()">
+              <h3 class="text-lg font-extrabold text-rose-800">¿Desertar esta semana?</h3>
+              <p class="text-xs text-slate-700 leading-relaxed">
+                Solo se te cobran tus <strong>${pendingMine.length} tareas pendientes</strong> (${pendingMine.length} × ${fmtMoney(unitVal)} = <strong>${fmtMoney(debtEst)}</strong>). Lo que ya hiciste sí cuenta. Tus pendientes pasarán a <strong>Libres</strong>.
+                ${bal > 0 ? `<br><br>Como tienes <strong>${fmtMoney(bal)}</strong> en tu balance, se descontará primero de ahí automáticamente.` : ''}
+              </p>
+              <div class="flex gap-2">
+                <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Cancelar</button>
+                <button type="button" onclick="confirmDesertWeek()" class="flex-1 py-2.5 rounded-xl bg-rose-600 text-white text-sm font-bold">Sí, desertar</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (modal.type === 'swap') {
+        const myTasks = appState.tasks.filter(t => t.assigneeId === currentUserId && t.status === 'pending' && !t.fromDeserterId);
+        const others = FAMILY.filter(p => p.id !== currentUserId && p.id !== 'amisadai');
+        return `
+          <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+            <form onsubmit="submitSwap(event)" class="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl space-y-4" onclick="event.stopPropagation()">
+              <h3 class="text-lg font-extrabold">Pedir cambio</h3>
+              <select id="swap-from-task" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white">${myTasks.map(t => `<option value="${t.id}" ${t.id === modal.data.taskId ? 'selected' : ''}>${DAY_SHORT[t.day]} · ${t.dueTime} — ${t.title}</option>`).join('')}</select>
+              <select id="swap-to-user" onchange="updateSwapTargetList()" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white">${others.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select>
+              <select id="swap-to-task" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"><option value="">Solo cubrir mi turno</option>${appState.tasks.filter(t => t.assigneeId === others[0].id && t.status === 'pending' && !t.fromDeserterId).map(t => `<option value="${t.id}">${DAY_SHORT[t.day]} · ${t.dueTime} — ${t.title}</option>`).join('')}</select>
+              <input id="swap-reason" type="text" placeholder="Motivo breve" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />
+              <div class="flex gap-2">
+                <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Cancelar</button>
+                <button type="submit" class="flex-1 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-bold">Enviar</button>
+              </div>
+            </form>
+          </div>
+        `;
+      }
+
+      if (modal.type === 'reject') {
+        return `
+          <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+            <form onsubmit="submitRejectPhoto(event)" class="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl space-y-4" onclick="event.stopPropagation()">
+              <h3 class="text-lg font-extrabold text-rose-800">Motivo del rechazo</h3>
+              <input id="reject-reason-input" type="text" placeholder="Ej. Dejaste la bolsa al lado del arenero" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" required />
+              <div class="flex gap-2">
+                <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Cancelar</button>
+                <button type="submit" class="flex-1 py-2.5 rounded-xl bg-rose-600 text-white text-sm font-bold">Rechazar</button>
+              </div>
+            </form>
+          </div>
+        `;
+      }
+
+      return '';
+    }
+
+    function render() {
+      const root = document.getElementById('app');
+      if (!root || !appState) return;
+      if (!currentUserId) {
+        root.innerHTML = renderLogin();
+        return;
+      }
+      let body = '';
+      if (activeTab === 'mi-hoy') body = renderMiHoy();
+      else if (activeTab === 'diaria') body = renderDiaria();
+      else if (activeTab === 'semanal') body = renderSemanal();
+      else if (activeTab === 'libres') body = renderLibres();
+      else if (activeTab === 'cambios') body = renderCambios();
+      else if (activeTab === 'admin' && isSupervisor(currentUserId)) body = renderAdmin();
+      root.innerHTML = `${renderHeader()}<main class="max-w-6xl w-full mx-auto px-4 py-6 flex-1">${body}</main>${renderModal()}`;
+    }
+
+    // =========================================================================
+    // 9. ARRANQUE SEGURO
+    // =========================================================================
+    document.addEventListener('DOMContentLoaded', () => {
+      const slot = document.getElementById('splash-logo-slot');
+      if (slot) slot.innerHTML = renderAnimatedLogo(104, false);
+
+      initAppState();
+      render();
+
+      // Revisa tareas vencidas cada minuto mientras la app esté abierta
+      if (overdueInterval) clearInterval(overdueInterval);
+      overdueInterval = setInterval(() => {
+        if (checkOverdueTasks(true)) render();
+      }, 60000);
+
+      setTimeout(() => {
+        const splash = document.getElementById('splash-screen');
+        if (splash) {
+          splash.classList.add('splash-fade-out');
+          setTimeout(() => splash.remove(), 450);
+        }
+      }, 1400);
+    });
+  </script>
+  <script type="module">
+  // Import the functions you need from the SDKs you need
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+  import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-analytics.js";
+  // TODO: Add SDKs for Firebase products that you want to use
+  // https://firebase.google.com/docs/web/setup#available-libraries
+
+  // Your web app's Firebase configuration
+  // For Firebase JS SDK v7.20.0 and later, measurementId is optional
+  const firebaseConfig = {
+    apiKey: "AIzaSyC-1z67tnLnCW7BacvQlvNAT4TzqbmTWiY",
+    authDomain: "familia-f5809.firebaseapp.com",
+    projectId: "familia-f5809",
+    storageBucket: "familia-f5809.firebasestorage.app",
+    messagingSenderId: "313427745083",
+    appId: "1:313427745083:web:0f626f4ea9aeb9fb48bf1e",
+    measurementId: "G-GEBWP2M2DP"
+  };
+
+  // Initialize Firebase
+  const app = initializeApp(firebaseConfig);
+  const analytics = getAnalytics(app);
+</script>
+</body>
+</html>
