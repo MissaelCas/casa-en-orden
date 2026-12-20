@@ -330,7 +330,7 @@
     };
 
     // =========================================================================
-    // 3. ESTADO GLOBAL, LOCALSTORAGE Y FIREBASE OPCIONAL
+    // 3. ESTADO GLOBAL, LOCALSTORAGE Y FIREBASE
     // =========================================================================
     let appState = null;
     let currentUserId = null;
@@ -368,9 +368,14 @@
       const weekNum = Math.ceil((diffDays + start.getDay() + 1) / 7);
       return ((weekNum - 1) % 4) + 1;
     }
+    function wholeAmount(val) {
+      const n = Number(val) || 0;
+      return n <= 0 ? 0 : Math.ceil(n - 0.0001);
+    }
     function fmtMoney(val) {
-      const n = Math.round((Number(val) || 0) * 100) / 100;
-      return Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`;
+      const n = Number(val) || 0;
+      const sign = n < 0 ? '-' : '';
+      return `${sign}$${wholeAmount(Math.abs(n))}`;
     }
     function nowStamp() {
       return new Date().toLocaleString('es-MX', {
@@ -384,6 +389,33 @@
       });
       return map;
     }
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, s => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[s]));
+    }
+    function copyText(text, label = 'Copiado') {
+      if (!text) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(String(text))
+          .then(() => showToast(`${label}: ${text}`))
+          .catch(() => fallbackCopy(text, label));
+      } else {
+        fallbackCopy(text, label);
+      }
+    }
+    function fallbackCopy(text, label) {
+      const ta = document.createElement('textarea');
+      ta.value = String(text);
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(`${label}: ${text}`);
+      } catch (e) {}
+      ta.remove();
+    }
+    window.copyText = copyText;
 
     function parseTimeToMinutes(timeStr) {
       if (!timeStr) return 23 * 60 + 59;
@@ -409,13 +441,29 @@
       return nowMins > parseTimeToMinutes(t.dueTime);
     }
 
+    function ensureStateShape(st) {
+      if (!st.passwordHashes) st.passwordHashes = buildInitialHashes();
+      if (!st.balances) {
+        st.balances = {};
+        FAMILY.forEach(p => { st.balances[p.id] = 0; });
+      }
+      if (!st.obligations) st.obligations = [];
+      if (!st.movements) st.movements = [];
+      if (!st.missedLog) st.missedLog = [];
+      if (!st.deserters) st.deserters = [];
+      if (!st.swaps) st.swaps = [];
+      if (!st.bankAccounts) st.bankAccounts = {};
+      if (!st.pendingTransfers) st.pendingTransfers = [];
+      return st;
+    }
+
     function safeSave() {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
       } catch (e) {
         // Respaldo silencioso en memoria
       }
-      // Sincronización opcional con Firebase si está definido en la ventana
+      // Sincronización con Firebase Firestore
       if (window.__casaFirestoreSync) {
         try { window.__casaFirestoreSync(appState); } catch (e) {}
       }
@@ -426,12 +474,21 @@
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.tasks)) return parsed;
+        if (parsed && Array.isArray(parsed.tasks)) return ensureStateShape(parsed);
       } catch (e) {
         return null;
       }
       return null;
     }
+
+    window.__applyRemoteState = (remote) => {
+      if (!remote || !Array.isArray(remote.tasks)) return;
+      appState = ensureStateShape(remote);
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+      } catch (e) {}
+      if (!modal) render();
+    };
 
     // =========================================================================
     // 4. MOTOR DE HORARIOS, TAREAS Y RECÁLCULO INTELIGENTE
@@ -625,22 +682,23 @@
     }
 
     // =========================================================================
-    // 5. MOTOR FINANCIERO: BALANCES, AUTO-DESCUENTO, PAGOS CON TARJETA / EFECTIVO
+    // 5. MOTOR FINANCIERO (PESOS ENTEROS, BALANCES, AUTO-DESCUENTO Y TRANSFERENCIAS)
     // =========================================================================
-    function addMovement(personId, type, amount, note, relatedPersonId = null) {
+    function addMovement(personId, type, amount, note, relatedPersonId = null, proof = null) {
       appState.movements.unshift({
         id: 'mv-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
         personId,
-        type, // 'earning' | 'debt' | 'auto_deduct' | 'card_pay' | 'cash_pay' | 'transfer_pay' | 'withdrawal'
-        amount: Math.round((Number(amount) || 0) * 100) / 100,
+        type, // 'earning' | 'debt' | 'auto_deduct' | 'cash_pay' | 'transfer_pay' | 'withdrawal'
+        amount: amount < 0 ? -wholeAmount(Math.abs(amount)) : wholeAmount(amount),
         note,
         relatedPersonId,
+        proof,
         createdAt: nowStamp()
       });
     }
 
     function getBalance(pid) {
-      return Math.round(((Number(appState.balances[pid]) || 0)) * 100) / 100;
+      return wholeAmount(appState.balances[pid] || 0);
     }
 
     function getUnpaidObligations(pid) {
@@ -649,7 +707,7 @@
 
     function getPersonDebtUnpaid(pid) {
       const sum = getUnpaidObligations(pid).reduce((s, o) => s + Math.max(0, Number(o.amount) - Number(o.paid)), 0);
-      return Math.round(sum * 100) / 100;
+      return wholeAmount(sum);
     }
 
     function getDebtBreakdownByBeneficiary(debtorId) {
@@ -657,8 +715,9 @@
       getUnpaidObligations(debtorId).forEach(o => {
         const rem = Math.max(0, Number(o.amount) - Number(o.paid));
         if (rem <= 0.005) return;
-        map[o.beneficiaryId] = Math.round(((map[o.beneficiaryId] || 0) + rem) * 100) / 100;
+        map[o.beneficiaryId] = (map[o.beneficiaryId] || 0) + rem;
       });
+      Object.keys(map).forEach(k => { map[k] = wholeAmount(map[k]); });
       return map;
     }
 
@@ -666,7 +725,7 @@
       if (!pid) return 25;
       const total = appState.tasks.filter(t => (t.assigneeId === pid || t.originalOwnerId === pid) && !t.fromDeserterId).length;
       if (total <= 0) return 25;
-      return Math.round((BASE_POOL / total) * 100) / 100;
+      return wholeAmount(BASE_POOL / total);
     }
 
     /**
@@ -674,19 +733,19 @@
      * si el deudor tiene saldo acumulado sin retirar.
      */
     function createDebtWithAutoOffset(debtorId, beneficiaryId, amount, reason, taskTitle = '', taskId = null) {
-      const totalAmt = Math.round((Number(amount) || 0) * 100) / 100;
+      const totalAmt = wholeAmount(amount);
       if (totalAmt <= 0) return { paidFromBalance: 0, remaining: 0 };
 
       const availBalance = getBalance(debtorId);
       const autoOffset = Math.min(availBalance, totalAmt);
-      const remaining = Math.round((totalAmt - autoOffset) * 100) / 100;
+      const remaining = Math.max(0, totalAmt - autoOffset);
 
       const obl = {
         id: 'ob-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
         debtorId,
         beneficiaryId,
         amount: totalAmt,
-        paid: Math.round(autoOffset * 100) / 100,
+        paid: autoOffset,
         reason,
         taskTitle,
         taskId,
@@ -696,8 +755,8 @@
       appState.obligations.unshift(obl);
 
       if (autoOffset > 0) {
-        appState.balances[debtorId] = Math.round((availBalance - autoOffset) * 100) / 100;
-        appState.balances[beneficiaryId] = Math.round((getBalance(beneficiaryId) + autoOffset) * 100) / 100;
+        appState.balances[debtorId] = Math.max(0, availBalance - autoOffset);
+        appState.balances[beneficiaryId] = getBalance(beneficiaryId) + autoOffset;
         addMovement(debtorId, 'auto_deduct', -autoOffset, `Descuento automático por: ${reason}`, beneficiaryId);
         addMovement(beneficiaryId, 'earning', autoOffset, `Cobro automático de ${getPersonName(debtorId)} (${reason})`, debtorId);
       }
@@ -710,40 +769,40 @@
     }
 
     /**
-     * Distribuye un pago (tarjeta, efectivo o transferencia) proporcionalmente
+     * Distribuye un pago (efectivo o transferencia) proporcionalmente
      * entre todos los benefactores pendientes de un deudor.
      */
-    function applyPaymentDistribution(debtorId, amountPaid, method) {
+    function applyPaymentDistribution(debtorId, amountPaid, method, proof = null) {
       const pending = getUnpaidObligations(debtorId);
       const totalDebt = getPersonDebtUnpaid(debtorId);
-      const payAmt = Math.min(totalDebt, Math.round((Number(amountPaid) || 0) * 100) / 100);
+      const payAmt = Math.min(totalDebt, wholeAmount(amountPaid));
       if (payAmt <= 0 || !pending.length) return [];
 
       let leftToDistribute = payAmt;
       const distributed = [];
 
       pending.forEach((o, idx) => {
-        if (leftToDistribute <= 0.005) return;
+        if (leftToDistribute <= 0) return;
         const rem = Math.max(0, Number(o.amount) - Number(o.paid));
         const isLast = idx === pending.length - 1;
         const share = isLast
-          ? Math.min(rem, Math.round(leftToDistribute * 100) / 100)
-          : Math.min(rem, Math.round((payAmt * (rem / totalDebt)) * 100) / 100);
+          ? Math.min(wholeAmount(rem), leftToDistribute)
+          : Math.min(wholeAmount(rem), Math.max(1, Math.floor(payAmt * (rem / totalDebt))));
 
         if (share <= 0) return;
-        o.paid = Math.round((Number(o.paid) + share) * 100) / 100;
-        leftToDistribute = Math.round((leftToDistribute - share) * 100) / 100;
+        o.paid = Number(o.paid) + share;
+        leftToDistribute = Math.max(0, leftToDistribute - share);
 
-        appState.balances[o.beneficiaryId] = Math.round((getBalance(o.beneficiaryId) + share) * 100) / 100;
+        appState.balances[o.beneficiaryId] = getBalance(o.beneficiaryId) + share;
         distributed.push({ beneficiaryId: o.beneficiaryId, amount: share });
 
-        const labelMethod = method === 'card' ? 'Tarjeta' : method === 'transfer' ? 'Transferencia' : 'Efectivo';
-        addMovement(o.beneficiaryId, 'earning', share, `Pago (${labelMethod}) recibido de ${getPersonName(debtorId)}`, debtorId);
+        const labelMethod = method === 'transfer' ? 'Transferencia' : 'Efectivo';
+        addMovement(o.beneficiaryId, 'earning', share, `Pago (${labelMethod}) recibido de ${getPersonName(debtorId)}`, debtorId, proof);
       });
 
-      const mvType = method === 'card' ? 'card_pay' : method === 'transfer' ? 'transfer_pay' : 'cash_pay';
-      const labelMethod = method === 'card' ? 'tarjeta' : method === 'transfer' ? 'transferencia' : 'efectivo';
-      addMovement(debtorId, mvType, -payAmt, `Abono con ${labelMethod} aplicado a ${distributed.length} benefactor(es)`);
+      const mvType = method === 'transfer' ? 'transfer_pay' : 'cash_pay';
+      const labelMethod = method === 'transfer' ? 'transferencia' : 'efectivo';
+      addMovement(debtorId, mvType, -payAmt, `Abono con ${labelMethod} aplicado a ${distributed.length} benefactor(es)`, null, proof);
 
       return distributed;
     }
@@ -762,9 +821,9 @@
 
         if (t.fromDeserterId) {
           t.status = 'failed_pool';
-          const amt = Number(t.bountyAmount) || 0;
+          const amt = wholeAmount(t.bountyAmount);
           if (amt > 0) {
-            appState.balances['mama'] = Math.round((getBalance('mama') + amt) * 100) / 100;
+            appState.balances['mama'] = getBalance('mama') + amt;
             addMovement('mama', 'earning', amt, `Tarea libre vencida (${t.title}) — pasó directo a Mamá`, t.fromDeserterId);
           }
           appState.missedLog.unshift({
@@ -818,7 +877,7 @@
         balances[p.id] = 0;
       });
       const weekVariant = detectWeekVariant();
-      return {
+      return ensureStateShape({
         weekVariant,
         tasks: generateWeeklyTasks(weekVariant, schedules),
         swaps: [],
@@ -829,21 +888,16 @@
         deserters: [],
         schedules,
         nextWeekSchedules: null,
-        passwordHashes: buildInitialHashes()
-      };
+        passwordHashes: buildInitialHashes(),
+        bankAccounts: {},
+        pendingTransfers: []
+      });
     }
 
     function initAppState() {
       const loaded = safeLoad();
       if (loaded) {
-        if (!loaded.passwordHashes) loaded.passwordHashes = buildInitialHashes();
-        if (!loaded.balances) { loaded.balances = {}; FAMILY.forEach(p => { loaded.balances[p.id] = 0; }); }
-        if (!loaded.obligations) loaded.obligations = [];
-        if (!loaded.movements) loaded.movements = [];
-        if (!loaded.missedLog) loaded.missedLog = [];
-        if (!loaded.deserters) loaded.deserters = [];
-        if (!loaded.swaps) loaded.swaps = [];
-        appState = loaded;
+        appState = ensureStateShape(loaded);
       } else {
         appState = createInitialState();
         safeSave();
@@ -937,7 +991,7 @@
     }
 
     // =========================================================================
-    // 7. ACCIONES (LOGIN, TAREAS, DESERCIÓN, PAGOS, ADMIN)
+    // 7. ACCIONES (LOGIN, BANCOS, TRANSFERENCIAS, TAREAS, DESERCIÓN, ADMIN)
     // =========================================================================
     window.selectLoginProfile = (id) => {
       selectedLoginUserId = id;
@@ -1009,6 +1063,117 @@
     window.setDailyFilterDay = (d) => { dailyFilterDay = d; render(); };
     window.closeModal = () => { modal = null; tempPhoto = null; tempChecks = {}; render(); };
 
+    // Guardar cuenta bancaria de cada integrante
+    window.openBankAccountModal = () => {
+      modal = { type: 'bank-account', data: {} };
+      render();
+    };
+
+    window.saveMyBankAccount = (e) => {
+      e.preventDefault();
+      const bank = document.getElementById('my-bank-name')?.value.trim() || '';
+      const clabe = document.getElementById('my-bank-clabe')?.value.trim() || '';
+      const holder = document.getElementById('my-bank-holder')?.value.trim() || '';
+      if (!bank || !clabe || !holder) {
+        return showToast('Completa banco, CLABE/tarjeta y titular.', 'warning');
+      }
+      appState.bankAccounts[currentUserId] = { bank, clabe, holder, updatedAt: nowStamp() };
+      safeSave();
+      modal = null;
+      render();
+      showToast('Datos bancarios guardados.');
+    };
+
+    // Comprobantes para pagos (deudores y pagos de sábado de admin)
+    window.onReceiptPicked = async (e, btnId) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        tempPhoto = await compressImage(file);
+        const img = document.getElementById('receipt-preview');
+        const ph = document.getElementById('receipt-placeholder');
+        if (img) { img.src = tempPhoto; img.classList.remove('hidden'); }
+        if (ph) ph.classList.add('hidden');
+        const btn = document.getElementById(btnId);
+        if (btn) btn.disabled = false;
+      } catch (err) {
+        showToast('No se pudo cargar el comprobante.', 'error');
+      }
+    };
+
+    // Flujo de pago de deuda por transferencia (requiere comprobante antes de "Ya transferí")
+    window.openDebtTransferModal = () => {
+      tempPhoto = null;
+      modal = { type: 'debt-transfer', data: {} };
+      render();
+    };
+
+    window.submitDebtTransfer = () => {
+      const pid = currentUserId;
+      const totalDebt = getPersonDebtUnpaid(pid);
+      if (totalDebt <= 0) return closeModal();
+      if (!tempPhoto) return showToast('Sube el comprobante antes de continuar.', 'warning');
+      appState.pendingTransfers.unshift({
+        id: 'tr-' + Date.now(),
+        debtorId: pid,
+        amount: totalDebt,
+        proof: tempPhoto,
+        status: 'pending',
+        createdAt: nowStamp()
+      });
+      tempPhoto = null;
+      modal = null;
+      safeSave();
+      render();
+      showToast('Comprobante enviado. Pendiente de confirmación.');
+    };
+
+    // Admin aprueba o rechaza comprobante de deuda
+    window.adminApproveTransfer = (trId) => {
+      const tr = appState.pendingTransfers.find(x => x.id === trId);
+      if (!tr || tr.status !== 'pending') return;
+      tr.status = 'approved';
+      applyPaymentDistribution(tr.debtorId, tr.amount, 'transfer', tr.proof);
+      safeSave();
+      render();
+      showToast(`Pago de ${getPersonName(tr.debtorId)} confirmado.`);
+    };
+
+    window.adminRejectTransfer = (trId) => {
+      const tr = appState.pendingTransfers.find(x => x.id === trId);
+      if (!tr) return;
+      tr.status = 'rejected';
+      safeSave();
+      render();
+      showToast('Comprobante rechazado.', 'warning');
+    };
+
+    // Admin: pagar balance del sábado (requiere comprobante antes de "Ya transferí")
+    window.openAdminPayoutModal = (pid) => {
+      tempPhoto = null;
+      modal = { type: 'admin-payout', data: { pid } };
+      render();
+    };
+
+    window.confirmAdminPayout = (pid) => {
+      const avail = getBalance(pid);
+      if (avail <= 0) return closeModal();
+      if (!tempPhoto) return showToast('Sube el comprobante antes de marcar Ya transferí.', 'warning');
+      appState.balances[pid] = 0;
+      addMovement(pid, 'withdrawal', -avail, `Pago de balance por transferencia (${getPersonName(currentUserId)})`, currentUserId, tempPhoto);
+      tempPhoto = null;
+      modal = null;
+      safeSave();
+      render();
+      showToast(`Pago de ${fmtMoney(avail)} registrado para ${getPersonName(pid)}.`);
+    };
+
+    window.viewProofModal = (imgSrc, title) => {
+      modal = { type: 'view-proof', data: { imgSrc, title } };
+      render();
+    };
+
+    // Tareas
     window.openTaskDetail = (taskId) => {
       tempPhoto = null;
       tempChecks = {};
@@ -1066,10 +1231,10 @@
 
       const allMine = appState.tasks.filter(t => (t.assigneeId === pid || t.originalOwnerId === pid) && !t.fromDeserterId);
       const totalCount = allMine.length || 1;
-      const unitValue = Math.round((BASE_POOL / totalCount) * 100) / 100;
+      const unitValue = wholeAmount(BASE_POOL / totalCount);
       const pendingMine = appState.tasks.filter(t => t.assigneeId === pid && t.status === 'pending' && !t.fromDeserterId);
       const pendingCount = pendingMine.length;
-      const debtAmount = Math.round((pendingCount * unitValue) * 100) / 100;
+      const debtAmount = wholeAmount(pendingCount * unitValue);
 
       appState.deserters.push({
         personId: pid,
@@ -1180,36 +1345,14 @@
       render();
     };
 
-    // PAGO CON TARJETA (DEUDOR)
-    window.openCardPayModal = () => { modal = { type: 'card-pay', data: {} }; render(); };
-
-    window.submitCardPayment = (e) => {
-      e.preventDefault();
-      const pid = currentUserId;
-      const totalDebt = getPersonDebtUnpaid(pid);
-      const amtInput = parseFloat(document.getElementById('card-pay-amount').value);
-      const holder = document.getElementById('card-holder').value.trim();
-      const last4Raw = document.getElementById('card-number').value.replace(/\D/g, '');
-      if (isNaN(amtInput) || amtInput <= 0) return showToast('Ingresa un monto válido.', 'warning');
-      if (amtInput > totalDebt + 0.01) return showToast(`El monto máximo a pagar es ${fmtMoney(totalDebt)}.`, 'warning');
-      if (!holder || last4Raw.length < 4) return showToast('Completa el titular y número de tarjeta (registro interno).', 'warning');
-
-      const dist = applyPaymentDistribution(pid, amtInput, 'card');
-      modal = null;
-      safeSave();
-      render();
-      const summary = dist.map(d => `${getPersonName(d.beneficiaryId)} (+${fmtMoney(d.amount)})`).join(', ');
-      showToast(`Pago registrado: ${summary}`);
-    };
-
     // ADMIN: REVISIÓN, PAGOS EFECTIVO/TRANSFERENCIA, RETIROS, HORARIOS, EXTRAS, CLAVES
     window.adminApprovePhoto = (taskId) => {
       const t = appState.tasks.find(x => x.id === taskId);
       if (!t) return;
       t.status = 'completed';
       if (t.fromDeserterId && Number(t.bountyAmount) > 0) {
-        const amt = Number(t.bountyAmount);
-        appState.balances[t.assigneeId] = Math.round((getBalance(t.assigneeId) + amt) * 100) / 100;
+        const amt = wholeAmount(t.bountyAmount);
+        appState.balances[t.assigneeId] = getBalance(t.assigneeId) + amt;
         addMovement(t.assigneeId, 'earning', amt, `Rescate aprobado: ${t.title} (de ${getPersonName(t.fromDeserterId)})`, t.fromDeserterId);
         showToast(`Aprobada. ${fmtMoney(amt)} sumados al balance de ${getPersonName(t.assigneeId)}.`);
       } else {
@@ -1242,7 +1385,7 @@
       const amt = parseFloat(document.getElementById(`cash-amt-${debtorId}`).value);
       const method = document.getElementById(`cash-method-${debtorId}`).value;
       if (isNaN(amt) || amt <= 0) return showToast('Ingresa un monto mayor a 0.', 'warning');
-      if (amt > totalDebt + 0.01) return showToast(`Máximo pendiente: ${fmtMoney(totalDebt)}.`, 'warning');
+      if (amt > totalDebt) return showToast(`Máximo pendiente: ${fmtMoney(totalDebt)}.`, 'warning');
 
       const dist = applyPaymentDistribution(debtorId, amt, method);
       safeSave();
@@ -1254,13 +1397,13 @@
     window.adminSubmitWithdrawal = (e) => {
       e.preventDefault();
       const pid = document.getElementById('wd-person').value;
-      const amt = parseFloat(document.getElementById('wd-amount').value);
+      const amt = wholeAmount(document.getElementById('wd-amount').value);
       const note = document.getElementById('wd-note').value.trim() || 'Retiro de saldo en efectivo';
       const avail = getBalance(pid);
-      if (isNaN(amt) || amt <= 0) return showToast('Ingresa un monto válido.', 'warning');
-      if (amt > avail + 0.01) return showToast(`${getPersonName(pid)} solo tiene ${fmtMoney(avail)} disponibles.`, 'error');
+      if (amt <= 0) return showToast('Ingresa un monto válido.', 'warning');
+      if (amt > avail) return showToast(`${getPersonName(pid)} solo tiene ${fmtMoney(avail)} disponibles.`, 'error');
 
-      appState.balances[pid] = Math.round((avail - amt) * 100) / 100;
+      appState.balances[pid] = Math.max(0, avail - amt);
       addMovement(pid, 'withdrawal', -amt, note);
       e.target.reset();
       safeSave();
@@ -1386,6 +1529,8 @@
       const pendingSwaps = appState.swaps.filter(s => s.toUserId === user.id && s.status === 'pending').length;
       const openPoolCount = appState.tasks.filter(t => t.status === 'open_pool').length;
       const pendingReviews = isSupervisor(user.id) ? appState.tasks.filter(t => t.status === 'review').length : 0;
+      const pendingTrCount = isSupervisor(user.id) ? appState.pendingTransfers.filter(x => x.status === 'pending').length : 0;
+      const adminAlerts = pendingReviews + pendingTrCount;
 
       const tabs = [
         { id: 'mi-hoy',  label: 'Mi Hoy' },
@@ -1395,7 +1540,7 @@
         { id: 'cambios', label: pendingSwaps ? `Cambios (${pendingSwaps})` : 'Cambios' }
       ];
       if (isSupervisor(user.id)) {
-        tabs.push({ id: 'admin', label: pendingReviews ? `Admin (${pendingReviews})` : 'Admin' });
+        tabs.push({ id: 'admin', label: adminAlerts ? `Admin (${adminAlerts})` : 'Admin' });
       }
 
       return `
@@ -1465,7 +1610,9 @@
       const ami = isParent ? appState.tasks.filter(t => t.assigneeId === 'amisadai' && (t.day === today || t.isExtra)) : [];
       const myBalance = getBalance(user.id);
       const myDebt = getPersonDebtUnpaid(user.id);
+      const myBank = appState.bankAccounts[user.id];
       const deserted = hasDesertedThisWeek(user.id);
+      const myPendingTr = appState.pendingTransfers.some(x => x.debtorId === user.id && x.status === 'pending');
 
       return `
         <div class="space-y-6 animate-pop">
@@ -1484,12 +1631,26 @@
                 <div class="text-[10px] uppercase font-bold text-slate-500">Mi deuda</div>
                 <div class="text-lg font-extrabold ${myDebt > 0 ? 'text-rose-600' : 'text-slate-700'}">${fmtMoney(myDebt)}</div>
               </div>
-              ${myDebt > 0 ? `
-                <button onclick="openCardPayModal()" class="px-4 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition">
-                  Pagar deuda
-                </button>` : ''}
+              ${myDebt > 0 ? (myPendingTr
+                ? `<span class="px-3.5 py-2.5 rounded-2xl bg-cyan-50 border border-cyan-200 text-cyan-800 text-xs font-bold">Pago en revisión</span>`
+                : `<button onclick="openDebtTransferModal()" class="px-4 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition">
+                    Pagar deuda
+                  </button>`) : ''}
             </div>
           </div>
+
+          ${user.id !== 'amisadai' ? `
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div class="text-xs">
+                <div class="font-bold text-slate-800">Mi cuenta para transferencias</div>
+                ${myBank
+                  ? `<div class="text-slate-500 mt-0.5">${escapeHtml(myBank.bank)} · ${escapeHtml(myBank.clabe)} · ${escapeHtml(myBank.holder)}</div>`
+                  : `<div class="text-amber-700 mt-0.5">Aún no has guardado tu banco y CLABE/tarjeta.</div>`}
+              </div>
+              <button onclick="openBankAccountModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700">
+                ${myBank ? 'Editar cuenta' : 'Guardar cuenta'}
+              </button>
+            </div>` : ''}
 
           ${deserted ? `
             <div class="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-sm text-rose-900">
@@ -1753,8 +1914,60 @@
             </div>`;
       } else if (adminSubTab === 'balances') {
         const debtors = FAMILY.filter(p => getPersonDebtUnpaid(p.id) > 0);
+        const saturdayPayees = FAMILY.filter(p => p.id !== 'amisadai' && getBalance(p.id) > 0);
+        const pendingTransfers = appState.pendingTransfers.filter(x => x.status === 'pending');
+
         content = `
           <div class="space-y-5">
+            ${pendingTransfers.length ? `
+              <div class="bg-cyan-50 rounded-3xl border border-cyan-200 overflow-hidden">
+                <div class="p-4 border-b border-cyan-200 font-bold text-sm text-cyan-900">
+                  Comprobantes de deuda por confirmar (${pendingTransfers.length})
+                </div>
+                <div class="divide-y divide-cyan-100">
+                  ${pendingTransfers.map(tr => `
+                    <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                      <div class="flex items-center gap-3">
+                        <img src="${tr.proof}" onclick="viewProofModal('${tr.proof}', 'Comprobante de ${getPersonName(tr.debtorId)}')" class="w-14 h-14 object-cover rounded-xl border border-cyan-200 cursor-pointer" />
+                        <div>
+                          <div class="flex items-center gap-2">${personPill(tr.debtorId)} <strong class="text-slate-900">${fmtMoney(tr.amount)}</strong></div>
+                          <div class="text-[11px] text-slate-500 mt-0.5">${tr.createdAt}</div>
+                        </div>
+                      </div>
+                      <div class="flex gap-2">
+                        <button onclick="adminApproveTransfer('${tr.id}')" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-bold">Marcar pagado</button>
+                        <button onclick="adminRejectTransfer('${tr.id}')" class="px-3.5 py-2 rounded-xl bg-white border border-rose-200 text-rose-700 font-bold">Rechazar</button>
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>` : ''}
+
+            <!-- Pagos pendientes del sábado -->
+            <div class="bg-white rounded-3xl border border-amber-200 overflow-hidden">
+              <div class="p-4 border-b border-amber-100 bg-amber-50/60 flex items-center justify-between">
+                <h3 class="font-bold text-sm text-amber-900">Pagos pendientes del sábado</h3>
+                <span class="text-[11px] text-amber-800">${saturdayPayees.length} pendiente(s)</span>
+              </div>
+              ${saturdayPayees.length === 0
+                ? `<div class="p-6 text-center text-xs text-slate-500">Nadie tiene saldo pendiente por pagar.</div>`
+                : `<div class="divide-y divide-slate-100">
+                    ${saturdayPayees.map(p => {
+                      const bal = getBalance(p.id);
+                      const bk = appState.bankAccounts[p.id];
+                      return `
+                        <div class="p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div>
+                            <div class="flex items-center gap-2">${personPill(p.id)} <strong class="text-emerald-700 text-sm">${fmtMoney(bal)}</strong></div>
+                            <div class="text-[11px] text-slate-500 mt-0.5">${bk ? `${escapeHtml(bk.bank)} · ${escapeHtml(bk.clabe)}` : 'Sin cuenta bancaria guardada'}</div>
+                          </div>
+                          <button onclick="openAdminPayoutModal('${p.id}')" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">Pagar</button>
+                        </div>`;
+                    }).join('')}
+                  </div>`
+              }
+            </div>
+
             <!-- Balances por integrante -->
             <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden">
               <div class="p-4 border-b border-slate-100 flex items-center justify-between">
@@ -1794,7 +2007,7 @@
                             <div class="text-[11px] text-slate-500 mt-1">Benefactores: ${bdTxt}</div>
                           </div>
                           <div class="flex flex-wrap items-center gap-2">
-                            <input id="cash-amt-${p.id}" type="number" step="0.01" min="1" max="${total}" placeholder="Monto" class="w-24 px-2.5 py-2 rounded-xl border border-slate-300" required />
+                            <input id="cash-amt-${p.id}" type="number" step="1" min="1" max="${total}" placeholder="Monto" class="w-24 px-2.5 py-2 rounded-xl border border-slate-300" required />
                             <select id="cash-method-${p.id}" class="px-2.5 py-2 rounded-xl border border-slate-300 bg-white">
                               <option value="cash">Efectivo</option>
                               <option value="transfer">Transferencia</option>
@@ -1814,7 +2027,7 @@
                 <select id="wd-person" class="px-3 py-2.5 rounded-xl border border-slate-300 bg-white">
                   ${FAMILY.filter(p => p.id !== 'amisadai').map(p => `<option value="${p.id}">${p.name} (${fmtMoney(getBalance(p.id))})</option>`).join('')}
                 </select>
-                <input id="wd-amount" type="number" step="0.01" min="1" placeholder="Monto a retirar" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
+                <input id="wd-amount" type="number" step="1" min="1" placeholder="Monto a retirar" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
                 <input id="wd-note" type="text" placeholder="Nota (ej. Retiro en efectivo)" class="px-3 py-2.5 rounded-xl border border-slate-300" />
                 <button type="submit" class="py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">Registrar retiro</button>
               </form>
@@ -1829,7 +2042,11 @@
                     ${appState.movements.map(m => `
                       <div class="p-3.5 flex items-center justify-between gap-3 text-xs">
                         <div>
-                          <div class="flex items-center gap-2">${personPill(m.personId)} <span class="text-slate-700 font-medium">${m.note}</span></div>
+                          <div class="flex flex-wrap items-center gap-2">
+                            ${personPill(m.personId)}
+                            <span class="text-slate-700 font-medium">${m.note}</span>
+                            ${m.proof ? `<button type="button" onclick="viewProofModal('${m.proof}', 'Comprobante')" class="text-teal-700 font-bold underline">Ver comprobante</button>` : ''}
+                          </div>
                           <div class="text-[10px] text-slate-400 mt-0.5">${m.createdAt}</div>
                         </div>
                         <span class="font-extrabold whitespace-nowrap ${m.amount >= 0 ? 'text-emerald-700' : 'text-rose-600'}">
@@ -1885,7 +2102,7 @@
                         <td class="p-3 text-center"><input id="av-m-${p.id}" type="checkbox" ${av.m ? 'checked' : ''} class="w-4 h-4" /></td>
                         <td class="p-3 text-center"><input id="av-t-${p.id}" type="checkbox" ${av.t ? 'checked' : ''} class="w-4 h-4" /></td>
                         <td class="p-3 text-center"><input id="av-n-${p.id}" type="checkbox" ${av.n ? 'checked' : ''} class="w-4 h-4" /></td>
-                        <td class="p-3"><input id="av-note-${p.id}" type="text" value="${av.note || ''}" class="w-full px-2 py-1 rounded-lg border border-slate-200" /></td>
+                        <td class="p-3"><input id="av-note-${p.id}" type="text" value="${escapeHtml(av.note || '')}" class="w-full px-2 py-1 rounded-lg border border-slate-200" /></td>
                       </tr>`;
                   }).join('')}
                 </tbody>
@@ -1972,8 +2189,143 @@
       `;
     }
 
+    function copyRow(label, value) {
+      const safe = String(value || '').replace(/'/g, "\\'");
+      return `
+        <div class="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2">
+          <div class="min-w-0">
+            <div class="text-[10px] uppercase font-bold text-slate-400">${label}</div>
+            <div class="text-xs font-bold text-slate-900 break-all">${escapeHtml(value)}</div>
+          </div>
+          <button type="button" onclick="copyText('${safe}', '${label}')" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700">Copiar</button>
+        </div>
+      `;
+    }
+
     function renderModal() {
       if (!modal) return '';
+
+      if (modal.type === 'bank-account') {
+        const cur = appState.bankAccounts[currentUserId] || { bank: '', clabe: '', holder: '' };
+        return `
+          <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+            <form onsubmit="saveMyBankAccount(event)" class="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl animate-pop space-y-4" onclick="event.stopPropagation()">
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900">Mi cuenta para transferencias</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Solo se guarda tu banco, CLABE o tarjeta y titular para facilitar los pagos.</p>
+              </div>
+              <div class="space-y-2.5 text-xs">
+                <div>
+                  <label class="font-bold text-slate-700">Banco</label>
+                  <input id="my-bank-name" type="text" value="${escapeHtml(cur.bank)}" placeholder="Ej. BBVA, Nu, Santander" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-300" required />
+                </div>
+                <div>
+                  <label class="font-bold text-slate-700">CLABE (18 dígitos) o número de tarjeta</label>
+                  <input id="my-bank-clabe" type="text" value="${escapeHtml(cur.clabe)}" placeholder="0000 0000 0000 0000" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-300" required />
+                </div>
+                <div>
+                  <label class="font-bold text-slate-700">Nombre del titular</label>
+                  <input id="my-bank-holder" type="text" value="${escapeHtml(cur.holder)}" placeholder="Nombre completo" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-300" required />
+                </div>
+              </div>
+              <div class="flex gap-2">
+                <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Cancelar</button>
+                <button type="submit" class="flex-1 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-bold">Guardar</button>
+              </div>
+            </form>
+          </div>
+        `;
+      }
+
+      if (modal.type === 'debt-transfer') {
+        const total = getPersonDebtUnpaid(currentUserId);
+        const adminBank = appState.bankAccounts['giovanni'];
+        const concept = `Quehaceres ${getPersonName(currentUserId)}`;
+        return `
+          <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+            <div class="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl animate-pop space-y-4 max-h-[90vh] overflow-y-auto" onclick="event.stopPropagation()">
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900">Pagar deuda</h3>
+                <p class="text-xs text-slate-500">Copia los datos, realiza tu transferencia y sube el comprobante.</p>
+              </div>
+              <div class="bg-slate-50 rounded-2xl p-3 space-y-2 border border-slate-200">
+                ${copyRow('Monto', fmtMoney(total).replace('$', ''))}
+                ${adminBank ? `
+                  ${copyRow('Banco', adminBank.bank)}
+                  ${copyRow('CLABE / Tarjeta', adminBank.clabe)}
+                  ${copyRow('Titular', adminBank.holder)}
+                ` : `<div class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5">Giovanni aún no ha guardado su cuenta en su perfil.</div>`}
+                ${copyRow('Concepto', concept)}
+              </div>
+              <label class="block border-2 border-dashed border-slate-300 rounded-2xl p-4 text-center cursor-pointer hover:bg-slate-50">
+                <input type="file" accept="image/*" class="hidden" onchange="onReceiptPicked(event, 'btn-debt-transfer-done')" />
+                <img id="receipt-preview" class="hidden w-full max-h-48 object-cover rounded-xl mx-auto" />
+                <div id="receipt-placeholder">
+                  <div class="text-2xl">🧾</div>
+                  <div class="text-xs font-bold text-slate-700">Subir comprobante (obligatorio)</div>
+                </div>
+              </label>
+              <div class="flex gap-2">
+                <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Cancelar</button>
+                <button id="btn-debt-transfer-done" type="button" onclick="submitDebtTransfer()" disabled class="flex-1 py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white text-sm font-bold">Ya transferí</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (modal.type === 'admin-payout') {
+        const pid = modal.data.pid;
+        const amt = getBalance(pid);
+        const bk = appState.bankAccounts[pid];
+        const concept = `Quehaceres sábado ${getPersonName(pid)}`;
+        return `
+          <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+            <div class="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl animate-pop space-y-4 max-h-[90vh] overflow-y-auto" onclick="event.stopPropagation()">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <h3 class="text-lg font-extrabold text-slate-900">Pagar a ${getPersonName(pid)}</h3>
+                  <p class="text-xs text-slate-500">Sube el comprobante para habilitar el botón.</p>
+                </div>
+                ${personPill(pid)}
+              </div>
+              <div class="bg-slate-50 rounded-2xl p-3 space-y-2 border border-slate-200">
+                ${copyRow('Monto', fmtMoney(amt).replace('$', ''))}
+                ${bk ? `
+                  ${copyRow('Banco', bk.bank)}
+                  ${copyRow('CLABE / Tarjeta', bk.clabe)}
+                  ${copyRow('Titular', bk.holder)}
+                ` : `<div class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5">${getPersonName(pid)} aún no ha guardado su cuenta en su perfil.</div>`}
+                ${copyRow('Concepto', concept)}
+              </div>
+              <label class="block border-2 border-dashed border-slate-300 rounded-2xl p-4 text-center cursor-pointer hover:bg-slate-50">
+                <input type="file" accept="image/*" class="hidden" onchange="onReceiptPicked(event, 'btn-admin-payout-done')" />
+                <img id="receipt-preview" class="hidden w-full max-h-48 object-cover rounded-xl mx-auto" />
+                <div id="receipt-placeholder">
+                  <div class="text-2xl">🧾</div>
+                  <div class="text-xs font-bold text-slate-700">Subir comprobante (obligatorio)</div>
+                </div>
+              </label>
+              <div class="flex gap-2">
+                <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Cancelar</button>
+                <button id="btn-admin-payout-done" type="button" onclick="confirmAdminPayout('${pid}')" disabled class="flex-1 py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white text-sm font-bold">Ya transferí</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (modal.type === 'view-proof') {
+        return `
+          <div class="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+            <div class="bg-white rounded-3xl p-4 w-full max-w-md shadow-2xl animate-pop space-y-3" onclick="event.stopPropagation()">
+              <div class="font-bold text-sm text-slate-900">${escapeHtml(modal.data.title || 'Comprobante')}</div>
+              <img src="${modal.data.imgSrc}" class="w-full max-h-[70vh] object-contain rounded-2xl bg-slate-100" />
+              <button onclick="closeModal()" class="w-full py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Cerrar</button>
+            </div>
+          </div>
+        `;
+      }
 
       if (modal.type === 'detail') {
         const t = appState.tasks.find(x => x.id === modal.data.taskId);
@@ -2040,61 +2392,12 @@
         `;
       }
 
-      if (modal.type === 'card-pay') {
-        const total = getPersonDebtUnpaid(currentUserId);
-        const bd = getDebtBreakdownByBeneficiary(currentUserId);
-        const bdItems = Object.entries(bd).map(([bid, amt]) => `<div class="flex justify-between"><span>${getPersonName(bid)}</span><strong>${fmtMoney(amt)}</strong></div>`).join('');
-
-        return `
-          <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
-            <form onsubmit="submitCardPayment(event)" class="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl animate-pop space-y-4" onclick="event.stopPropagation()">
-              <div>
-                <h3 class="text-lg font-extrabold text-slate-900">Pagar deuda con tarjeta</h3>
-                <p class="text-[11px] text-slate-500">Registro interno familiar — no se almacenan datos bancarios ni CVV reales.</p>
-              </div>
-
-              <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 text-xs space-y-1.5">
-                <div class="flex justify-between text-slate-600"><span>Total pendiente</span><strong class="text-rose-600 text-sm">${fmtMoney(total)}</strong></div>
-                <div class="border-t border-slate-200 pt-1.5 space-y-1 text-slate-700">
-                  <div class="text-[10px] uppercase font-bold text-slate-400">Se repartirá a</div>
-                  ${bdItems}
-                </div>
-              </div>
-
-              <div class="space-y-2.5 text-xs">
-                <div>
-                  <label class="font-bold text-slate-700">Monto a pagar</label>
-                  <input id="card-pay-amount" type="number" step="0.01" min="1" max="${total}" value="${total}" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-bold" required />
-                </div>
-                <div>
-                  <label class="font-bold text-slate-700">Titular de la tarjeta</label>
-                  <input id="card-holder" type="text" placeholder="Nombre como aparece en la tarjeta" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-300" required />
-                </div>
-                <div>
-                  <label class="font-bold text-slate-700">Número de tarjeta (solo referencia)</label>
-                  <input id="card-number" type="text" maxlength="19" placeholder="0000 0000 0000 0000" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-300" required />
-                </div>
-                <div class="grid grid-cols-2 gap-2">
-                  <input type="text" maxlength="5" placeholder="MM/AA" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
-                  <input type="text" maxlength="4" placeholder="CVV (no se guarda)" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
-                </div>
-              </div>
-
-              <div class="flex gap-2 pt-1">
-                <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Cancelar</button>
-                <button type="submit" class="flex-1 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold">Confirmar pago</button>
-              </div>
-            </form>
-          </div>
-        `;
-      }
-
       if (modal.type === 'desert') {
         const allMine = appState.tasks.filter(t => (t.assigneeId === currentUserId || t.originalOwnerId === currentUserId) && !t.fromDeserterId);
         const totalCount = allMine.length || 1;
-        const unitVal = Math.round((BASE_POOL / totalCount) * 100) / 100;
+        const unitVal = wholeAmount(BASE_POOL / totalCount);
         const pendingMine = appState.tasks.filter(t => t.assigneeId === currentUserId && t.status === 'pending' && !t.fromDeserterId);
-        const debtEst = Math.round((pendingMine.length * unitVal) * 100) / 100;
+        const debtEst = wholeAmount(pendingMine.length * unitVal);
         const bal = getBalance(currentUserId);
         return `
           <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
@@ -2193,28 +2496,52 @@
       }, 1400);
     });
   </script>
+
   <script type="module">
-  // Import the functions you need from the SDKs you need
-  import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
-  import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-analytics.js";
-  // TODO: Add SDKs for Firebase products that you want to use
-  // https://firebase.google.com/docs/web/setup#available-libraries
+    // Import the functions you need from the SDKs you need
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+    import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-analytics.js";
+    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 
-  // Your web app's Firebase configuration
-  // For Firebase JS SDK v7.20.0 and later, measurementId is optional
-  const firebaseConfig = {
-    apiKey: "AIzaSyC-1z67tnLnCW7BacvQlvNAT4TzqbmTWiY",
-    authDomain: "familia-f5809.firebaseapp.com",
-    projectId: "familia-f5809",
-    storageBucket: "familia-f5809.firebasestorage.app",
-    messagingSenderId: "313427745083",
-    appId: "1:313427745083:web:0f626f4ea9aeb9fb48bf1e",
-    measurementId: "G-GEBWP2M2DP"
-  };
+    // Your web app's Firebase configuration
+    const firebaseConfig = {
+      apiKey: "AIzaSyC-1z67tnLnCW7BacvQlvNAT4TzqbmTWiY",
+      authDomain: "familia-f5809.firebaseapp.com",
+      projectId: "familia-f5809",
+      storageBucket: "familia-f5809.firebasestorage.app",
+      messagingSenderId: "313427745083",
+      appId: "1:313427745083:web:0f626f4ea9aeb9fb48bf1e",
+      measurementId: "G-GEBWP2M2DP"
+    };
 
-  // Initialize Firebase
-  const app = initializeApp(firebaseConfig);
-  const analytics = getAnalytics(app);
-</script>
+    // Initialize Firebase
+    const app = initializeApp(firebaseConfig);
+    const analytics = getAnalytics(app);
+    const db = getFirestore(app);
+    const stateRef = doc(db, "casa_en_orden", "state");
+    let ignoreNextSnapshot = false;
+
+    window.__casaFirestoreSync = async (stateObj) => {
+      try {
+        ignoreNextSnapshot = true;
+        await setDoc(stateRef, { payload: JSON.stringify(stateObj), updatedAt: Date.now() });
+      } catch (e) {
+        console.warn("Firestore sync error:", e);
+      } finally {
+        setTimeout(() => { ignoreNextSnapshot = false; }, 300);
+      }
+    };
+
+    onSnapshot(stateRef, (snap) => {
+      if (ignoreNextSnapshot || !snap.exists()) return;
+      const data = snap.data();
+      if (data && data.payload) {
+        try {
+          const parsed = JSON.parse(data.payload);
+          if (window.__applyRemoteState) window.__applyRemoteState(parsed);
+        } catch (e) {}
+      }
+    });
+  </script>
 </body>
 </html>
