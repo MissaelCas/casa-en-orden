@@ -609,22 +609,67 @@
       return !!(s.m || s.t || s.n);
     }
 
-    function pickBest(candidates, schedules, slot, loads, excludeIds = [], fallback = CORE_SIX) {
-      let eligible = candidates.filter(id => !excludeIds.includes(id) && isAvailable(schedules, id, slot));
-      if (!eligible.length) eligible = candidates.filter(id => isAvailable(schedules, id, slot));
-      if (!eligible.length) eligible = fallback.filter(id => !excludeIds.includes(id) && isAvailable(schedules, id, slot));
-      if (!eligible.length) eligible = fallback.filter(id => isAvailable(schedules, id, slot));
+    const TASK_WEIGHTS = {
+      'Arena de gatos': 1,
+      'Baño diario':    1,
+      'Juguetes':       1,
+      'Trastes grandes': 2,
+      'Barrer':         2,
+      'Lavar ropa':     2,
+      'Sala y comedor': 3,
+      'Trapear':        3,
+      'Baño semanal':   3
+    };
+
+    function countAvailableSlots(schedules, pid) {
+      const s = schedules && schedules[pid];
+      if (!s) return 3;
+      return (s.m ? 1 : 0) + (s.t ? 1 : 0) + (s.n ? 1 : 0);
+    }
+
+    function pickBest(candidates, schedules, slot, loads, excludeIds = [], fallback = CORE_SIX, ignoreSlot = false, taskTitle = '') {
+      const weight = TASK_WEIGHTS[taskTitle] || 2;
+      const isHeavy = weight >= 3;
+
+      let eligible = ignoreSlot
+        ? candidates.filter(id => !excludeIds.includes(id))
+        : candidates.filter(id => !excludeIds.includes(id) && isAvailable(schedules, id, slot));
+
+      if (!eligible.length && !ignoreSlot) eligible = candidates.filter(id => isAvailable(schedules, id, slot));
+      if (!eligible.length && !ignoreSlot) eligible = fallback.filter(id => !excludeIds.includes(id) && isAvailable(schedules, id, slot));
+      if (!eligible.length && !ignoreSlot) eligible = fallback.filter(id => isAvailable(schedules, id, slot));
       if (!eligible.length) eligible = candidates;
+
+      // Para tareas pesadas, prefiere a quienes tienen más de 1 turno libre (no vienen de jornada completa)
+      if (isHeavy) {
+        const rested = eligible.filter(id => countAvailableSlots(schedules, id) >= 2);
+        if (rested.length) eligible = rested;
+      }
+
+      // Elige al que lleva menos puntos de esfuerzo en la semana
       eligible.sort((a, b) => (loads[a] || 0) - (loads[b] || 0));
       const chosen = eligible[0];
-      loads[chosen] = (loads[chosen] || 0) + 1;
+      loads[chosen] = (loads[chosen] || 0) + weight;
       return chosen;
+    }
+
+    function getPreferredSlot(schedules, pid, defaultSlot, defaultDue) {
+      if (isAvailable(schedules, pid, defaultSlot)) return { slot: defaultSlot, dueTime: defaultDue };
+      const s = schedules[pid] || {};
+      if (s.n) return { slot: 'Noche', dueTime: '9:00 PM' };
+      if (s.t) return { slot: 'Tarde', dueTime: '5:30 PM' };
+      if (s.m) return { slot: 'Mañana', dueTime: '11:00 AM' };
+      return { slot: defaultSlot, dueTime: defaultDue };
     }
 
     function generateWeeklyTasks(weekVariant, schedules) {
       const tasks = [];
       const loads = {};
-      FAMILY.forEach(p => { loads[p.id] = 0; });
+      FAMILY.forEach(p => {
+        const slots = countAvailableSlots(schedules, p.id);
+        // Si solo tiene 1 turno libre (trabaja el resto del día), arranca con +4 pts para que no se le cargue la semana
+        loads[p.id] = slots === 1 ? 4 : 0;
+      });
       let seq = 1;
 
       const add = (day, slot, dueTime, title, assigneeId, extra = {}) => {
@@ -686,26 +731,32 @@
         add(day, 'Noche', '9:00 PM', 'Arena de gatos', nCat);
       });
 
-      // Barrer áreas comunes
+      // Barrer áreas comunes (flexible: se asigna al que tenga menos carga y en su turno disponible)
       DAYS.forEach((day, idx) => {
         if (day === 'Domingo') return;
         const offset = (idx + weekVariant) % CORE_SIX.length;
-        const rot = [...CORE_SIX.slice(offset), ...CORE_SIX.slice(0, offset)].filter(id => id !== 'emmanuel');
-        add(day, 'Mañana', '11:30 AM', 'Barrer', pickBest(rot, schedules, 'Mañana', loads, [], CORE_SIX));
+        const rot = [...CORE_SIX.slice(offset), ...CORE_SIX.slice(0, offset)];
+        const owner = pickBest(rot, schedules, 'Mañana', loads, [], CORE_SIX, true);
+        const { slot, dueTime } = getPreferredSlot(schedules, owner, 'Mañana', '11:30 AM');
+        add(day, slot, dueTime, 'Barrer', owner);
       });
 
-      // Sala y comedor
+      // Sala y comedor (flexible por carga)
       DAYS.forEach((day, idx) => {
         const offset = (idx + weekVariant + 1) % CORE_SIX.length;
         const rot = [...CORE_SIX.slice(offset), ...CORE_SIX.slice(0, offset)];
-        add(day, 'Tarde', '5:30 PM', 'Sala y comedor', pickBest(rot, schedules, 'Tarde', loads));
+        const owner = pickBest(rot, schedules, 'Tarde', loads, [], CORE_SIX, true, 'Sala y comedor');
+        const { slot, dueTime } = getPreferredSlot(schedules, owner, 'Tarde', '5:30 PM');
+        add(day, slot, dueTime, 'Sala y comedor', owner);
       });
 
-      // Baño diario
+      // Baño diario (flexible por carga entre los que lo usan)
       DAYS.forEach((day, idx) => {
         const offset = (idx + weekVariant) % BATH_SHARED.length;
         const bRot = [...BATH_SHARED.slice(offset), ...BATH_SHARED.slice(0, offset)];
-        add(day, 'Mañana', '11:00 AM', 'Baño diario', pickBest(bRot, schedules, 'Mañana', loads, [], CORE_SIX));
+        const owner = pickBest(bRot, schedules, 'Mañana', loads, [], CORE_SIX, true);
+        const { slot, dueTime } = getPreferredSlot(schedules, owner, 'Mañana', '11:00 AM');
+        add(day, slot, dueTime, 'Baño diario', owner);
       });
 
       // Comida (L-S Mamá, Domingo en pareja)
@@ -729,7 +780,8 @@
       add('Miércoles', 'Semanal', '6:00 PM', 'Trapear', 'beto');
       add('Sábado', 'Semanal', '6:00 PM', 'Trapear', 'joshua');
       ['Lunes', 'Jueves', 'Domingo'].forEach(day => {
-        add(day, 'Semanal', '5:00 PM', 'Lavar ropa', pickBest(BATH_SHARED, schedules, 'Mañana', loads, [], CORE_SIX));
+        const owner = pickBest(CORE_SIX, schedules, 'Semanal', loads, [], CORE_SIX, true);
+        add(day, 'Semanal', '5:00 PM', 'Lavar ropa', owner);
       });
       add('Miércoles', 'Semanal', '8:00 PM', 'Lavar ropa', 'claudia', { description: 'Ropa de Beto, Claudia y Amisadai.' });
       add('Sábado', 'Semanal', '5:00 PM', 'Lavar ropa', 'beto', { description: 'Ropa de Beto, Claudia y Amisadai.' });
