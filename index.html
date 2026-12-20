@@ -171,6 +171,7 @@
     // =========================================================================
     const BASE_POOL = 100;
     const STORAGE_KEY = 'casa_en_orden_v3_clean';
+    const SESSION_KEY = 'casa_en_orden_session_uid';
     const DEFAULT_START_DATE = '2026-12-21'; // Lunes 21 de diciembre de 2026
     const DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
     const DAY_SHORT = {
@@ -1033,6 +1034,13 @@
         safeSave();
       }
       if (ensureSaturdayNextWeekPreview()) safeSave();
+      try {
+        const savedUid = localStorage.getItem(SESSION_KEY);
+        if (savedUid && FAMILY.some(p => p.id === savedUid)) {
+          currentUserId = savedUid;
+          dailyFilterDay = getTodayName();
+        }
+      } catch (err) {}
       checkOverdueTasks(false);
     }
 
@@ -1159,6 +1167,7 @@
         failedAttempts[uid] = 0;
         lockoutUntil[uid] = 0;
         currentUserId = uid;
+        try { localStorage.setItem(SESSION_KEY, uid); } catch (err) {}
         activeTab = 'mi-hoy';
         dailyFilterDay = getTodayName();
         showPassword = false;
@@ -1188,7 +1197,10 @@
       }, 1000);
     }
 
-    window.logout = () => { currentUserId = null; modal = null; tempPhoto = null; tempChecks = {}; render(); };
+    window.logout = () => {
+      try { localStorage.removeItem(SESSION_KEY); } catch (err) {}
+      currentUserId = null; modal = null; tempPhoto = null; tempChecks = {}; render();
+    };
     window.setTab = (t) => {
       activeTab = t;
       if (t === 'notifs' && appState.notifications && currentUserId) {
