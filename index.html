@@ -494,7 +494,35 @@
       if (!st.pendingTransfers) st.pendingTransfers = [];
       if (!st.nextWeekPreview) st.nextWeekPreview = null;
       if (!st.seenPreviewBy) st.seenPreviewBy = {};
+      if (!st.notifications) st.notifications = [];
       return st;
+    }
+
+    function addNotification(userId, type, title, message, taskId = null) {
+      if (!appState) return;
+      if (!appState.notifications) appState.notifications = [];
+      appState.notifications.unshift({
+        id: 'nt-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+        userId, // 'all' o id del integrante
+        type,   // 'schedule' | 'overdue' | 'balance' | 'swap' | 'pool' | 'photo' | 'extra'
+        title,
+        message,
+        taskId,
+        createdAt: nowStamp(),
+        readBy: []
+      });
+      if (appState.notifications.length > 150) {
+        appState.notifications = appState.notifications.slice(0, 150);
+      }
+    }
+
+    function getMyNotifications(uid) {
+      if (!appState || !appState.notifications) return [];
+      return appState.notifications.filter(n => n.userId === 'all' || n.userId === uid);
+    }
+
+    function getUnreadNotificationsCount(uid) {
+      return getMyNotifications(uid).filter(n => !(n.readBy || []).includes(uid)).length;
     }
 
     function safeSave() {
@@ -735,6 +763,13 @@
         proof,
         createdAt: nowStamp()
       });
+      if (type === 'earning') {
+        addNotification(personId, 'balance', 'Se te sumó balance', `+${fmtMoney(Math.abs(amount))} · ${note}`);
+      } else if (type === 'debt') {
+        addNotification(personId, 'overdue', 'Nueva deuda / atraso', `${fmtMoney(Math.abs(amount))} · ${note}`);
+      } else if (type === 'auto_deduct') {
+        addNotification(personId, 'balance', 'Descuento automático de balance', `-${fmtMoney(Math.abs(amount))} · ${note}`);
+      }
     }
 
     function getBalance(pid) {
@@ -933,14 +968,35 @@
         seenPreviewBy: {},
         passwordHashes: buildInitialHashes(),
         bankAccounts: {},
-        pendingTransfers: []
+        pendingTransfers: [],
+        notifications: []
       });
     }
 
     function ensureSaturdayNextWeekPreview() {
       if (!appState) return false;
+      const todayISO = toLocalISODate();
+      const startISO = appState.weekStartDate || DEFAULT_START_DATE;
+
+      // Si aún no empieza la semana inicial (ej. hoy domingo 20 dic), el aviso muestra las tareas del lun 21 dic
+      if (todayISO < startISO) {
+        if (!appState.nextWeekPreview || appState.nextWeekPreview.startDate !== startISO) {
+          appState.nextWeekPreview = {
+            weekVariant: appState.weekVariant,
+            startDate: startISO,
+            publishedAt: nowStamp(),
+            tasks: appState.tasks.filter(t => !t.isExtra)
+          };
+          appState.seenPreviewBy = {};
+          addNotification('all', 'schedule', `Horario Semana ${appState.weekVariant}`, `Ya están listos tus quehaceres para iniciar el ${formatShortDate(startISO)}.`);
+          return true;
+        }
+        return false;
+      }
+
+      // En sábado/domingo ya en curso, avisa la próxima semana
       const isWeekend = getTodayName() === 'Sábado' || getTodayName() === 'Domingo';
-      const nextStartISO = addDaysISO(appState.weekStartDate || DEFAULT_START_DATE, 7);
+      const nextStartISO = addDaysISO(startISO, 7);
       if (isWeekend && (!appState.nextWeekPreview || appState.nextWeekPreview.startDate !== nextStartISO)) {
         const nextVariant = (appState.weekVariant % 4) + 1;
         const sched = appState.nextWeekSchedules || appState.schedules;
@@ -951,6 +1007,7 @@
           tasks: generateWeeklyTasks(nextVariant, sched)
         };
         appState.seenPreviewBy = {};
+        addNotification('all', 'schedule', `Nuevo horario Semana ${nextVariant}`, `Ya se actualizaron los quehaceres para iniciar el ${formatShortDate(nextStartISO)}.`);
         return true;
       }
       return false;
@@ -1125,6 +1182,28 @@
     window.setAdminSubTab = (t) => { adminSubTab = t; render(); };
     window.setDailyFilterDay = (d) => { dailyFilterDay = d; render(); };
     window.closeModal = () => { modal = null; tempPhoto = null; tempChecks = {}; render(); };
+    window.markAllNotificationsRead = () => {
+      if (!appState.notifications) return;
+      appState.notifications.forEach(n => {
+        if (n.userId === 'all' || n.userId === currentUserId) {
+          if (!n.readBy) n.readBy = [];
+          if (!n.readBy.includes(currentUserId)) n.readBy.push(currentUserId);
+        }
+      });
+      safeSave();
+      render();
+      showToast('Notificaciones marcadas como leídas.');
+    };
+
+    window.markNotificationRead = (nid) => {
+      const n = (appState.notifications || []).find(x => x.id === nid);
+      if (n) {
+        if (!n.readBy) n.readBy = [];
+        if (!n.readBy.includes(currentUserId)) n.readBy.push(currentUserId);
+        safeSave();
+        render();
+      }
+    };
     window.dismissNextWeekPreview = () => {
       if (!appState.seenPreviewBy) appState.seenPreviewBy = {};
       appState.seenPreviewBy[currentUserId] = appState.nextWeekPreview ? appState.nextWeekPreview.startDate : true;
@@ -1373,6 +1452,10 @@
         t.bountyAmount = unitValue;
       });
 
+      if (pendingCount > 0) {
+        addNotification('all', 'pool', 'Tareas sin reclamar', `${getPersonName(pid)} dejó ${pendingCount} tarea(s) en Libres (+${fmtMoney(unitValue)} c/u).`);
+      }
+
       modal = null;
       safeSave();
       render();
@@ -1381,11 +1464,16 @@
 
     window.claimPoolTask = (taskId) => {
       const t = appState.tasks.find(x => x.id === taskId);
-      if (!t || t.status !== 'open_pool') return;
+      if (!t) return;
+      if (t.status !== 'open_pool' || t.assigneeId) {
+        render();
+        return showToast(`Esa tarea ya fue reclamada por ${getPersonName(t.assigneeId)}.`, 'warning');
+      }
       if (currentUserId === 'amisadai') return showToast('Solo mayores pueden tomar tareas libres.', 'warning');
       if (currentUserId === t.fromDeserterId) return showToast('No puedes tomar tu propia tarea desertada.', 'warning');
       t.assigneeId = currentUserId;
       t.status = 'pending';
+      addNotification('all', 'pool', 'Tarea reclamada', `${getPersonName(currentUserId)} reclamó "${t.title}" (${DAY_SHORT[t.day]} · ${t.dueTime}). Ya no está disponible.`, t.id);
       modal = null;
       safeSave();
       render();
@@ -1423,6 +1511,7 @@
         createdAt: nowStamp()
       });
       ft.status = 'swap_pending';
+      addNotification(toUserId, 'swap', 'Te piden un cambio', `${getPersonName(currentUserId)} te pidió cambio de "${ft.title}" (${DAY_SHORT[ft.day]} · ${ft.dueTime}).`, ft.id);
       modal = null;
       safeSave();
       render();
@@ -1442,10 +1531,12 @@
         } else if (ft) {
           ft.assigneeId = s.toUserId; ft.status = 'pending';
         }
+        addNotification(s.fromUserId, 'swap', 'Cambio aceptado', `${getPersonName(s.toUserId)} aceptó tu solicitud de cambio.`);
         showToast('Cambio aceptado.');
       } else {
         s.status = 'rejected';
         if (ft && ft.status === 'swap_pending') ft.status = 'pending';
+        addNotification(s.fromUserId, 'swap', 'Cambio rechazado', `${getPersonName(s.toUserId)} rechazó tu solicitud de cambio.`);
         showToast('Cambio rechazado.', 'info');
       }
       safeSave();
@@ -1465,6 +1556,7 @@
       } else {
         showToast('Foto aprobada.');
       }
+      addNotification(t.assigneeId, 'photo', 'Foto aprobada', `Se aprobó tu tarea "${t.title}".`, t.id);
       safeSave();
       render();
     };
@@ -1480,6 +1572,7 @@
       t.photo = null;
       t.completedAt = null;
       t.rejectReason = reason;
+      addNotification(t.assigneeId, 'photo', 'Foto rechazada', `"${t.title}" regresó a pendiente. Motivo: ${reason}`, t.id);
       modal = null;
       safeSave();
       render();
@@ -1565,6 +1658,7 @@
         isExtra: true, supervisors: isAmi ? ['beto', 'claudia'] : null,
         status: 'pending', photo: null, completedAt: null, rejectReason: null
       });
+      addNotification(assigneeId, 'extra', 'Nueva tarea extra', `Te asignaron "${title}" para el ${day}.`);
       e.target.reset();
       safeSave();
       render();
@@ -1639,12 +1733,14 @@
       const pendingTrCount = isSupervisor(user.id) ? appState.pendingTransfers.filter(x => x.status === 'pending').length : 0;
       const adminAlerts = pendingReviews + pendingTrCount;
 
+      const unreadNotifs = getUnreadNotificationsCount(user.id);
       const tabs = [
         { id: 'mi-hoy',  label: 'Mi Hoy' },
         { id: 'diaria',  label: 'Diaria' },
         { id: 'semanal', label: 'Semanal' },
         { id: 'libres',  label: openPoolCount ? `Libres (${openPoolCount})` : 'Libres' },
-        { id: 'cambios', label: pendingSwaps ? `Cambios (${pendingSwaps})` : 'Cambios' }
+        { id: 'cambios', label: pendingSwaps ? `Cambios (${pendingSwaps})` : 'Cambios' },
+        { id: 'notifs',  label: unreadNotifs ? `Notif. (${unreadNotifs})` : 'Notif.' }
       ];
       if (isSupervisor(user.id)) {
         tabs.push({ id: 'admin', label: adminAlerts ? `Admin (${adminAlerts})` : 'Admin' });
@@ -1712,18 +1808,26 @@
     function renderMiHoy() {
       const user = getPerson(currentUserId);
       const today = getTodayName();
-      const mine = appState.tasks.filter(t => t.assigneeId === user.id && t.day === today);
+      const beforeStart = isBeforeWeekStart();
+      const todayISO = toLocalISODate();
+      // Antes de la fecha de inicio NO se muestran tareas del día. Ya iniciada, se ocultan vencidas/perdidas.
+      const mine = beforeStart
+        ? []
+        : appState.tasks.filter(t => t.assigneeId === user.id && t.day === today && t.status !== 'overdue' && t.status !== 'failed_pool');
       const isParent = user.id === 'beto' || user.id === 'claudia';
-      const ami = isParent ? appState.tasks.filter(t => t.assigneeId === 'amisadai' && (t.day === today || t.isExtra)) : [];
+      const ami = (beforeStart || !isParent)
+        ? []
+        : appState.tasks.filter(t => t.assigneeId === 'amisadai' && (t.day === today || t.isExtra) && t.status !== 'overdue' && t.status !== 'failed_pool');
       const myBalance = getBalance(user.id);
       const myDebt = getPersonDebtUnpaid(user.id);
       const myBank = appState.bankAccounts[user.id];
       const deserted = hasDesertedThisWeek(user.id);
       const myPendingTr = appState.pendingTransfers.some(x => x.debtorId === user.id && x.status === 'pending');
-      const beforeStart = isBeforeWeekStart();
       const preview = appState.nextWeekPreview;
       const previewMyTasks = preview ? preview.tasks.filter(t => t.assigneeId === user.id) : [];
-      const showPreviewBanner = preview && previewMyTasks.length > 0 && appState.seenPreviewBy[user.id] !== preview.startDate;
+      // El aviso desaparece si el usuario dio "Entendido" O si ya empezó esa semana
+      const previewAlreadyStarted = preview && todayISO >= preview.startDate;
+      const showPreviewBanner = preview && previewMyTasks.length > 0 && !previewAlreadyStarted && appState.seenPreviewBy[user.id] !== preview.startDate;
 
 
       return `
@@ -1769,7 +1873,7 @@
               Desertaste esta semana. Tus tareas pendientes pasaron a <strong>Libres</strong>.
             </div>` : ''}
 
-          <div class="space-y-5">${renderGroupedTasks(mine, false)}</div>
+          ${beforeStart ? '' : `<div class="space-y-5">${renderGroupedTasks(mine, false)}</div>`}
 
             ${beforeStart ? `
             <div class="bg-teal-50 border border-teal-200 rounded-2xl p-4 text-sm text-teal-900">
@@ -2347,6 +2451,60 @@
       `;
     }
 
+    function renderNotificaciones() {
+      const list = getMyNotifications(currentUserId);
+      const unread = getUnreadNotificationsCount(currentUserId);
+      const typeMeta = {
+        schedule: { label: 'Horario', cls: 'bg-indigo-100 text-indigo-800' },
+        overdue:  { label: 'Atraso',  cls: 'bg-rose-100 text-rose-800' },
+        balance:  { label: 'Balance', cls: 'bg-emerald-100 text-emerald-800' },
+        swap:     { label: 'Cambio',  cls: 'bg-purple-100 text-purple-800' },
+        pool:     { label: 'Libres',  cls: 'bg-amber-100 text-amber-800' },
+        photo:    { label: 'Foto',    cls: 'bg-cyan-100 text-cyan-800' },
+        extra:    { label: 'Extra',   cls: 'bg-slate-200 text-slate-800' }
+      };
+
+      return `
+        <div class="space-y-4 max-w-3xl animate-pop">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-xl font-extrabold text-slate-900">Notificaciones</h2>
+              <p class="text-xs text-slate-500">Avisos de horario, atrasos, balance, cambios y tareas sin reclamar.</p>
+            </div>
+            ${unread > 0 ? `<button onclick="markAllNotificationsRead()" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold">Marcar todo leído</button>` : ''}
+          </div>
+
+          ${list.length === 0
+            ? `<div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-sm text-slate-500">No tienes notificaciones todavía.</div>`
+            : `<div class="space-y-2.5">
+                ${list.map(n => {
+                  const isRead = (n.readBy || []).includes(currentUserId);
+                  const meta = typeMeta[n.type] || typeMeta.extra;
+                  const linkedTask = n.taskId ? appState.tasks.find(t => t.id === n.taskId) : null;
+                  const canClaim = linkedTask && linkedTask.status === 'open_pool' && !linkedTask.assigneeId && currentUserId !== 'amisadai' && currentUserId !== linkedTask.fromDeserterId;
+                  return `
+                    <div class="bg-white rounded-2xl border ${isRead ? 'border-slate-200 opacity-85' : 'border-teal-300 ring-1 ring-teal-100'} p-4 flex flex-col gap-2">
+                      <div class="flex items-start justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${meta.cls}">${meta.label}</span>
+                          <span class="text-sm font-bold text-slate-900">${escapeHtml(n.title)}</span>
+                          ${!isRead ? `<span class="w-2 h-2 rounded-full bg-teal-600 inline-block"></span>` : ''}
+                        </div>
+                        <span class="text-[10px] text-slate-400 whitespace-nowrap">${n.createdAt}</span>
+                      </div>
+                      <p class="text-xs text-slate-600">${escapeHtml(n.message)}</p>
+                      <div class="flex flex-wrap items-center gap-2 pt-1">
+                        ${canClaim ? `<button onclick="claimPoolTask('${linkedTask.id}')" class="px-3 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-bold">Reclamar tarea</button>` : ''}
+                        ${!isRead ? `<button onclick="markNotificationRead('${n.id}')" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold">Marcar leída</button>` : ''}
+                      </div>
+                    </div>`;
+                }).join('')}
+              </div>`
+          }
+        </div>
+      `;
+    }
+
     function renderModal() {
       if (!modal) return '';
 
@@ -2612,6 +2770,7 @@
       else if (activeTab === 'semanal') body = renderSemanal();
       else if (activeTab === 'libres') body = renderLibres();
       else if (activeTab === 'cambios') body = renderCambios();
+      else if (activeTab === 'notifs') body = renderNotificaciones();
       else if (activeTab === 'admin' && isSupervisor(currentUserId)) body = renderAdmin();
       root.innerHTML = `${renderHeader()}<main class="max-w-6xl w-full mx-auto px-4 py-6 flex-1">${body}</main>${renderModal()}`;
     }
