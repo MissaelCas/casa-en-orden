@@ -4,6 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Casa en Orden — Horario Familiar</title>
+  <meta name="theme-color" content="#0F766E" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Casa en Orden" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' rx='16' fill='%230F766E'/%3E%3Cpath d='M21 33.5 L29 41.5 L44 24.5' fill='none' stroke='%23FFFFFF' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230F766E'/%3E%3Cpath d='M21 33.5 L29 41.5 L44 24.5' fill='none' stroke='%23FFFFFF' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="manifest" href="manifest.json" />
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -349,6 +357,7 @@
     let tempPhoto = null;
     let tempChecks = {};
     let lastRecalcMsg = '';
+    let weeklyOnlyMine = false;
 
     function getPerson(id) {
       return FAMILY.find(p => p.id === id) || FAMILY[0];
@@ -466,6 +475,30 @@
       return toLocalISODate() < startISO;
     }
 
+    const GRACE_PERIOD_MINUTES = 120; // 2 horas de tolerancia
+
+    function isTaskInGracePeriod(t) {
+      if (!t || t.status !== 'pending') return false;
+      const todayISO = toLocalISODate();
+      const startISO = (appState && appState.weekStartDate) || DEFAULT_START_DATE;
+      if (todayISO < startISO) return false;
+
+      const taskISO = getTaskDateISO(t.day);
+      if (taskISO !== todayISO) return false;
+
+      const now = new Date();
+      const nowMins = now.getHours() * 60 + now.getMinutes();
+      const dueMins = parseTimeToMinutes(t.dueTime);
+      return nowMins > dueMins && nowMins <= (dueMins + GRACE_PERIOD_MINUTES);
+    }
+
+    function getGraceMinutesLeft(t) {
+      const now = new Date();
+      const nowMins = now.getHours() * 60 + now.getMinutes();
+      const dueMins = parseTimeToMinutes(t.dueTime);
+      return Math.max(0, (dueMins + GRACE_PERIOD_MINUTES) - nowMins);
+    }
+
     function isTaskOverdue(t) {
       if (!t || t.status !== 'pending') return false;
       const todayISO = toLocalISODate();
@@ -479,7 +512,7 @@
 
       const now = new Date();
       const nowMins = now.getHours() * 60 + now.getMinutes();
-      return nowMins > parseTimeToMinutes(t.dueTime);
+      return nowMins > (parseTimeToMinutes(t.dueTime) + GRACE_PERIOD_MINUTES);
     }
 
     function ensureStateShape(st) {
@@ -495,6 +528,8 @@
       if (!st.deserters) st.deserters = [];
       if (!st.swaps) st.swaps = [];
       if (!st.bankAccounts) st.bankAccounts = {};
+      if (!st.depositAccount) st.depositAccount = null;
+      if (!st.weeklyHistory) st.weeklyHistory = [];
       if (!st.pendingTransfers) st.pendingTransfers = [];
       if (!st.nextWeekPreview) st.nextWeekPreview = null;
       if (!st.seenPreviewBy) st.seenPreviewBy = {};
@@ -973,7 +1008,9 @@
         passwordHashes: buildInitialHashes(),
         bankAccounts: {},
         pendingTransfers: [],
-        notifications: []
+        notifications: [],
+        depositAccount: null,
+        weeklyHistory: []
       });
     }
 
@@ -1221,6 +1258,7 @@
     };
     window.setAdminSubTab = (t) => { adminSubTab = t; render(); };
     window.setDailyFilterDay = (d) => { dailyFilterDay = d; render(); };
+    window.toggleWeeklyOnlyMine = () => { weeklyOnlyMine = !weeklyOnlyMine; render(); };
     window.closeModal = () => { modal = null; tempPhoto = null; tempChecks = {}; render(); };
     window.markAllNotificationsRead = () => {
       if (!appState.notifications) return;
@@ -1258,6 +1296,15 @@
       const header = `Quehaceres de ${getPersonName(currentUserId)} — Semana ${appState.nextWeekPreview.weekVariant} (desde ${formatShortDate(appState.nextWeekPreview.startDate)})`;
       const lines = myTasks.map(t => `• ${t.day} (${t.dueTime}): ${t.title}`);
       copyText([header, ...lines].join('\n'), 'Horario copiado');
+    };
+
+    window.shareNextWeekWhatsApp = () => {
+      if (!appState.nextWeekPreview) return;
+      const myTasks = appState.nextWeekPreview.tasks.filter(t => t.assigneeId === currentUserId);
+      const header = `Quehaceres de ${getPersonName(currentUserId)} — Semana ${appState.nextWeekPreview.weekVariant} (desde ${formatShortDate(appState.nextWeekPreview.startDate)})`;
+      const lines = myTasks.map(t => `• ${t.day} (${t.dueTime}): ${t.title}`);
+      const text = encodeURIComponent([header, ...lines].join('\n'));
+      window.open(`https://wa.me/?text=${text}`, '_blank');
     };
 
     window.adminPublishNextWeekPreview = () => {
@@ -1308,6 +1355,20 @@
       modal = null;
       render();
       showToast('Datos bancarios guardados.');
+    };
+
+    window.saveDepositAccount = (e) => {
+      e.preventDefault();
+      const bank = document.getElementById('dep-bank')?.value.trim() || '';
+      const clabe = document.getElementById('dep-clabe')?.value.trim() || '';
+      const holder = document.getElementById('dep-holder')?.value.trim() || '';
+      if (!bank || !clabe || !holder) {
+        return showToast('Completa banco, CLABE/tarjeta y titular.', 'warning');
+      }
+      appState.depositAccount = { bank, clabe, holder, updatedAt: nowStamp() };
+      safeSave();
+      render();
+      showToast('Cuenta destino de depósitos actualizada.');
     };
 
     // Comprobantes para pagos (deudores y pagos de sábado de admin)
@@ -1584,6 +1645,51 @@
     };
 
     // ADMIN: REVISIÓN, PAGOS EFECTIVO/TRANSFERENCIA, RETIROS, HORARIOS, EXTRAS, CLAVES
+    window.adminMarkNotDone = (taskId) => {
+      if (!isSupervisor(currentUserId)) return;
+      const t = appState.tasks.find(x => x.id === taskId);
+      if (!t || t.status !== 'pending') return;
+      if (t.assigneeId === 'mama' || t.assigneeId === 'amisadai') return;
+
+      if (!confirm(`¿Marcar "${t.title}" de ${getPersonName(t.assigneeId)} como NO realizada?`)) return;
+
+      if (t.fromDeserterId) {
+        t.status = 'failed_pool';
+        const amt = wholeAmount(t.bountyAmount);
+        if (amt > 0) {
+          appState.balances['mama'] = getBalance('mama') + amt;
+          addMovement('mama', 'earning', amt, `Tarea libre marcada no realizada (${t.title}) — pasó a Mamá`, t.fromDeserterId);
+        }
+        appState.missedLog.unshift({
+          id: 'ml-' + Date.now(),
+          taskTitle: t.title, day: t.day, dueTime: t.dueTime, personId: t.assigneeId,
+          note: `Marcada no realizada por ${getPersonName(currentUserId)} (pasó a Mamá)`,
+          at: nowStamp()
+        });
+      } else if (t.assigneeId) {
+        const charge = getTaskCost(t.assigneeId);
+        t.status = 'overdue';
+        const res = createDebtWithAutoOffset(
+          t.assigneeId, 'mama', charge,
+          `No realizada: ${t.title} (${DAY_SHORT[t.day]} · ${t.dueTime})`,
+          t.title, t.id
+        );
+        appState.missedLog.unshift({
+          id: 'ml-' + Date.now(),
+          taskTitle: t.title, day: t.day, dueTime: t.dueTime, personId: t.assigneeId,
+          note: res.paidFromBalance > 0
+            ? `Marcada por ${getPersonName(currentUserId)} · Se descontaron ${fmtMoney(res.paidFromBalance)} de su balance`
+            : `Marcada por ${getPersonName(currentUserId)} · Generó deuda de ${fmtMoney(charge)} a Mamá`,
+          at: nowStamp()
+        });
+      }
+
+      modal = null;
+      safeSave();
+      render();
+      showToast('Tarea marcada como no realizada.', 'warning');
+    };
+
     window.adminApprovePhoto = (taskId) => {
       const t = appState.tasks.find(x => x.id === taskId);
       if (!t) return;
@@ -1678,6 +1784,27 @@
       safeSave();
       render();
       showToast('Horarios actualizados.');
+    };
+
+    window.adminCleanupPhotos = () => {
+      let cleared = 0;
+      appState.tasks.forEach(t => {
+        if (t.status === 'completed' && t.photo) {
+          t.photo = null;
+          cleared++;
+        }
+      });
+      if (appState.movements && appState.movements.length > 60) {
+        appState.movements = appState.movements.slice(0, 60);
+      }
+      if (appState.notifications && appState.notifications.length > 60) {
+        appState.notifications = appState.notifications.slice(0, 60);
+      }
+      safeSave();
+      render();
+      showToast(cleared > 0
+        ? `Se limpiaron ${cleared} foto(s) ya aprobadas y se optimizó el historial.`
+        : 'No había fotos aprobadas pendientes por limpiar.');
     };
 
     window.adminAddExtra = (e) => {
@@ -1829,6 +1956,7 @@
               ${showOwner ? personPill(t.assigneeId) : ''}
               ${t.isExtra ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800">Extra</span>` : ''}
               ${t.fromDeserterId ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">+${fmtMoney(t.bountyAmount)}</span>` : ''}
+              ${isTaskInGracePeriod(t) && t.assigneeId !== 'mama' && t.assigneeId !== 'amisadai' ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">Tolerancia: ${getGraceMinutesLeft(t)} min</span>` : ''}
             </div>
           </div>
           <div class="shrink-0">${statusBadge(t.status)}</div>
@@ -1876,6 +2004,16 @@
       const previewAlreadyStarted = preview && todayISO >= preview.startDate;
       const showPreviewBanner = preview && previewMyTasks.length > 0 && !previewAlreadyStarted && appState.seenPreviewBy[user.id] !== preview.startDate;
 
+      const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
+      const soonTasks = beforeStart ? [] : mine.filter(t => {
+        if (t.status !== 'pending') return false;
+        const diff = parseTimeToMinutes(t.dueTime) - nowMins;
+        return diff > 0 && diff <= 30;
+      });
+      const myWeekTasks = appState.tasks.filter(t => t.assigneeId === user.id && !t.fromDeserterId);
+      const myWeekDone = myWeekTasks.filter(t => t.status === 'completed' || t.status === 'review').length;
+      const myTodayDone = mine.filter(t => t.status === 'completed' || t.status === 'review').length;
+      const pctWeek = myWeekTasks.length ? Math.round((myWeekDone / myWeekTasks.length) * 100) : 0;
 
       return `
         <div class="space-y-6 animate-pop">
@@ -1901,6 +2039,26 @@
                   </button>`) : ''}
             </div>
           </div>
+
+          ${!beforeStart && soonTasks.length ? `
+          <div class="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 text-xs text-amber-900 flex flex-col gap-1">
+            <div class="font-extrabold">⏰ Por vencer en menos de 30 min</div>
+            ${soonTasks.map(t => {
+              const left = Math.max(1, parseTimeToMinutes(t.dueTime) - nowMins);
+              return `<div>Te quedan <strong>${left} min</strong> para <strong>${t.title}</strong> (${t.dueTime}).</div>`;
+            }).join('')}
+          </div>` : ''}
+
+        ${!beforeStart && myWeekTasks.length ? `
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
+            <div class="flex items-center justify-between text-xs font-bold text-slate-700">
+              <span>Tu avance · Hoy: ${myTodayDone}/${mine.length} · Semana: ${myWeekDone}/${myWeekTasks.length}</span>
+              <span class="text-teal-700">${pctWeek}%</span>
+            </div>
+            <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+              <div class="h-full bg-teal-600 rounded-full transition-all" style="width:${pctWeek}%"></div>
+            </div>
+          </div>` : ''}
 
           ${user.id !== 'amisadai' ? `
             <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1962,6 +2120,7 @@
               <div class="flex flex-wrap gap-2 pt-1">
                 <button type="button" onclick="dismissNextWeekPreview()" class="px-4 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold">Entendido</button>
                 <button type="button" onclick="copyMyNextWeekList()" class="px-4 py-2 rounded-xl bg-white border border-indigo-200 hover:bg-indigo-100 text-indigo-800 text-xs font-bold">Copiar mi lista</button>
+                <button type="button" onclick="shareNextWeekWhatsApp()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Compartir en WhatsApp</button>
               </div>
             </div>` : ''}
 
@@ -2026,9 +2185,14 @@
 
       return `
         <div class="space-y-6 animate-pop">
-          <div>
-            <h2 class="text-xl font-extrabold text-slate-900">Tabla semanal — Semana ${appState.weekVariant}</h2>
-            <p class="text-xs text-slate-500">Toca cualquier nombre para abrir el detalle de la tarea.</p>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-xl font-extrabold text-slate-900">Tabla semanal — Semana ${appState.weekVariant}</h2>
+              <p class="text-xs text-slate-500">Toca cualquier nombre para abrir el detalle de la tarea.</p>
+            </div>
+            <button type="button" onclick="toggleWeeklyOnlyMine()" class="px-3.5 py-2 rounded-xl text-xs font-bold transition ${weeklyOnlyMine ? 'bg-teal-700 text-white' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}">
+              ${weeklyOnlyMine ? 'Mostrando solo las mías' : 'Solo mis tareas'}
+            </button>
           </div>
 
           <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
@@ -2045,7 +2209,7 @@
                     <tr>
                       <td class="p-3 font-bold text-slate-800 sticky left-0 bg-white z-10 whitespace-nowrap">${r.label}</td>
                       ${DAYS.map(d => {
-                        const cellTasks = appState.tasks.filter(t => t.day === d && r.match(t));
+                        const cellTasks = appState.tasks.filter(t => t.day === d && r.match(t) && (!weeklyOnlyMine || t.assigneeId === currentUserId));
                         return `
                           <td class="p-2 text-center align-middle ${d === getTodayName() ? 'bg-teal-50/30' : ''}">
                             ${cellTasks.length === 0
@@ -2274,6 +2438,20 @@
               }
             </div>
 
+            ${currentUserId === 'giovanni' ? `
+              <form onsubmit="saveDepositAccount(event)" class="bg-white rounded-3xl border border-indigo-200 p-4 space-y-3">
+                <div>
+                  <h3 class="font-bold text-sm text-indigo-950">Cuenta destino para depósitos (donde paga la familia)</h3>
+                  <p class="text-[11px] text-slate-500">Es independiente de tu cuenta personal de integrante.</p>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+                  <input id="dep-bank" type="text" value="${escapeHtml(appState.depositAccount?.bank || '')}" placeholder="Banco (ej. Nu, BBVA)" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
+                  <input id="dep-clabe" type="text" value="${escapeHtml(appState.depositAccount?.clabe || '')}" placeholder="CLABE / Tarjeta" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
+                  <input id="dep-holder" type="text" value="${escapeHtml(appState.depositAccount?.holder || '')}" placeholder="Titular" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
+                  <button type="submit" class="py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-bold">Guardar destino</button>
+                </div>
+              </form>` : ''}
+            
             <!-- Balances por integrante -->
             <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden">
               <div class="p-4 border-b border-slate-100 flex items-center justify-between">
@@ -2453,6 +2631,16 @@
               </form>
             </div>
 
+            <div class="bg-white rounded-3xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div class="text-xs">
+                <div class="font-bold text-slate-900">Mantenimiento de espacio</div>
+                <div class="text-slate-500 mt-0.5">Borra fotos de tareas ya aprobadas y recorta avisos viejos para que sincronice rápido.</div>
+              </div>
+              <button type="button" onclick="adminCleanupPhotos()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800">
+                Limpiar fotos aprobadas
+              </button>
+            </div>
+
             <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden">
               <div class="p-4 border-b border-slate-100 font-bold text-sm text-slate-900">Registro automático de tareas vencidas</div>
               ${appState.missedLog.length === 0
@@ -2603,7 +2791,7 @@
 
       if (modal.type === 'debt-transfer') {
         const total = getPersonDebtUnpaid(currentUserId);
-        const adminBank = appState.bankAccounts['giovanni'];
+        const adminBank = appState.depositAccount;
         const concept = `Quehaceres ${getPersonName(currentUserId)}`;
         return `
           <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
@@ -2618,7 +2806,7 @@
                   ${copyRow('Banco', adminBank.bank)}
                   ${copyRow('CLABE / Tarjeta', adminBank.clabe)}
                   ${copyRow('Titular', adminBank.holder)}
-                ` : `<div class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5">Giovanni aún no ha guardado su cuenta en su perfil.</div>`}
+                ` : `<div class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5">Aún no se ha configurado la cuenta destino en Admin → Balances y Pagos.</div>`}
                 ${copyRow('Concepto', concept)}
               </div>
               <label class="block border-2 border-dashed border-slate-300 rounded-2xl p-4 text-center cursor-pointer hover:bg-slate-50">
@@ -2715,6 +2903,7 @@
               </div>
 
               ${t.rejectReason ? `<div class="bg-rose-50 border border-rose-200 rounded-2xl p-3 text-xs text-rose-800"><strong>Motivo del rechazo:</strong> ${t.rejectReason}</div>` : ''}
+              ${isTaskInGracePeriod(t) && t.assigneeId !== 'mama' && t.assigneeId !== 'amisadai' ? `<div class="bg-amber-50 border border-amber-300 rounded-2xl p-3 text-xs text-amber-900"><strong>En tolerancia:</strong> Ya pasó la hora límite (${t.dueTime}). Quedan <strong>${getGraceMinutesLeft(t)} min</strong> antes de que genere deuda automáticamente.</div>` : ''}
 
               <div class="bg-slate-50 rounded-2xl p-3.5 text-sm text-slate-700 border border-slate-100 space-y-1.5">
                 <p>${t.description}</p>
@@ -2748,6 +2937,9 @@
                 ${canSubmit ? `
                   <button id="detail-confirm-btn" onclick="confirmTaskWithPhoto('${t.id}')" disabled class="w-full py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white text-sm font-bold">Enviar a revisión</button>
                   ${!t.fromDeserterId ? `<button onclick="openSwapFromDetail('${t.id}')" class="w-full py-2.5 rounded-xl bg-purple-50 text-purple-800 border border-purple-200 text-sm font-bold">Pedir cambio</button>` : ''}
+                ` : ''}
+                ${isSupervisor(currentUserId) && isTaskInGracePeriod(t) && t.assigneeId && t.assigneeId !== 'mama' && t.assigneeId !== 'amisadai' ? `
+                  <button onclick="adminMarkNotDone('${t.id}')" class="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold">Marcar no realizada</button>
                 ` : ''}
                 <button onclick="closeModal()" class="w-full py-2.5 rounded-xl bg-slate-100 text-slate-700 text-sm font-semibold">Cerrar</button>
               </div>
