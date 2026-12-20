@@ -1024,6 +1024,14 @@
         appState = createInitialState(DEFAULT_START_DATE);
         safeSave();
       }
+      const expectedWeek = detectWeekVariant(appState.weekStartDate || DEFAULT_START_DATE);
+      if (appState.weekVariant !== expectedWeek) {
+        appState.weekVariant = expectedWeek;
+        if (appState.nextWeekPreview && appState.nextWeekPreview.startDate === appState.weekStartDate) {
+          appState.nextWeekPreview.weekVariant = expectedWeek;
+        }
+        safeSave();
+      }
       if (ensureSaturdayNextWeekPreview()) safeSave();
       checkOverdueTasks(false);
     }
@@ -1181,7 +1189,24 @@
     }
 
     window.logout = () => { currentUserId = null; modal = null; tempPhoto = null; tempChecks = {}; render(); };
-    window.setTab = (t) => { activeTab = t; checkOverdueTasks(false); render(); };
+    window.setTab = (t) => {
+      activeTab = t;
+      if (t === 'notifs' && appState.notifications && currentUserId) {
+        let changed = false;
+        appState.notifications.forEach(n => {
+          if (n.userId === 'all' || n.userId === currentUserId) {
+            if (!n.readBy) n.readBy = [];
+            if (!n.readBy.includes(currentUserId)) {
+              n.readBy.push(currentUserId);
+              changed = true;
+            }
+          }
+        });
+        if (changed) safeSave();
+      }
+      checkOverdueTasks(false);
+      render();
+    };
     window.setAdminSubTab = (t) => { adminSubTab = t; render(); };
     window.setDailyFilterDay = (d) => { dailyFilterDay = d; render(); };
     window.closeModal = () => { modal = null; tempPhoto = null; tempChecks = {}; render(); };
@@ -1742,8 +1767,7 @@
         { id: 'diaria',  label: 'Diaria' },
         { id: 'semanal', label: 'Semanal' },
         { id: 'libres',  label: openPoolCount ? `Libres (${openPoolCount})` : 'Libres' },
-        { id: 'cambios', label: pendingSwaps ? `Cambios (${pendingSwaps})` : 'Cambios' },
-        { id: 'notifs',  label: unreadNotifs ? `Notif. (${unreadNotifs})` : 'Notif.' }
+        { id: 'cambios', label: pendingSwaps ? `Cambios (${pendingSwaps})` : 'Cambios' }
       ];
       if (isSupervisor(user.id)) {
         tabs.push({ id: 'admin', label: adminAlerts ? `Admin (${adminAlerts})` : 'Admin' });
@@ -1761,6 +1785,13 @@
             </div>
             <div class="flex items-center gap-2">
               <span id="live-clock" class="hidden sm:inline-block px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-semibold text-slate-500 tabular-nums">--:--</span>
+              <button type="button" onclick="setTab('notifs')" title="Notificaciones" class="relative p-2 rounded-xl transition ${activeTab === 'notifs' ? 'bg-slate-900 text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'}">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+                  <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+                </svg>
+                ${unreadNotifs > 0 ? `<span class="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold flex items-center justify-center ring-2 ring-white">${unreadNotifs > 9 ? '9+' : unreadNotifs}</span>` : ''}
+              </button>
               ${personPill(user.id)}
               <button onclick="logout()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700">Salir</button>
             </div>
@@ -1915,7 +1946,7 @@
                       </div>
                     </div>`;
                 }).join('')}
-              </div>quiero que 
+              </div>
               <div class="flex flex-wrap gap-2 pt-1">
                 <button type="button" onclick="dismissNextWeekPreview()" class="px-4 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold">Entendido</button>
                 <button type="button" onclick="copyMyNextWeekList()" class="px-4 py-2 rounded-xl bg-white border border-indigo-200 hover:bg-indigo-100 text-indigo-800 text-xs font-bold">Copiar mi lista</button>
