@@ -170,7 +170,8 @@
     // 2. CONSTANTES FAMILIARES, CONTRASEÑAS Y ESPECIFICACIONES
     // =========================================================================
     const BASE_POOL = 100;
-    const STORAGE_KEY = 'casa_en_orden_v2_balances';
+    const STORAGE_KEY = 'casa_en_orden_v3_clean';
+    const DEFAULT_START_DATE = '2026-12-21'; // Lunes 21 de diciembre de 2026
     const DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
     const DAY_SHORT = {
       'Lunes': 'Lun', 'Martes': 'Mar', 'Miércoles': 'Mié', 'Jueves': 'Jue',
@@ -429,13 +430,49 @@
       return h * 60 + min;
     }
 
+    function toLocalISODate(d = new Date()) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function addDaysISO(iso, days) {
+      const [y, m, d] = iso.split('-').map(Number);
+      const dt = new Date(y, m - 1, d + days);
+      return toLocalISODate(dt);
+    }
+
+    function getTaskDateISO(taskDay) {
+      const startISO = (appState && appState.weekStartDate) || DEFAULT_START_DATE;
+      const idx = DAYS.indexOf(taskDay);
+      if (idx === -1) return startISO;
+      return addDaysISO(startISO, idx);
+    }
+
+    function formatShortDate(iso) {
+      if (!iso) return '';
+      const [y, m, d] = iso.split('-').map(Number);
+      const dt = new Date(y, m - 1, d);
+      return dt.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+    }
+
+    function isBeforeWeekStart() {
+      const startISO = (appState && appState.weekStartDate) || DEFAULT_START_DATE;
+      return toLocalISODate() < startISO;
+    }
+
     function isTaskOverdue(t) {
       if (!t || t.status !== 'pending') return false;
-      const todayIdx = DAYS.indexOf(getTodayName());
-      const taskIdx = DAYS.indexOf(t.day);
-      if (taskIdx === -1) return false;
-      if (taskIdx < todayIdx) return true;
-      if (taskIdx > todayIdx) return false;
+      const todayISO = toLocalISODate();
+      const startISO = (appState && appState.weekStartDate) || DEFAULT_START_DATE;
+      // Antes de la fecha de inicio NO se vence nada
+      if (todayISO < startISO) return false;
+
+      const taskISO = getTaskDateISO(t.day);
+      if (taskISO < todayISO) return true;
+      if (taskISO > todayISO) return false;
+
       const now = new Date();
       const nowMins = now.getHours() * 60 + now.getMinutes();
       return nowMins > parseTimeToMinutes(t.dueTime);
@@ -447,6 +484,7 @@
         st.balances = {};
         FAMILY.forEach(p => { st.balances[p.id] = 0; });
       }
+      if (!st.weekStartDate) st.weekStartDate = DEFAULT_START_DATE;
       if (!st.obligations) st.obligations = [];
       if (!st.movements) st.movements = [];
       if (!st.missedLog) st.missedLog = [];
@@ -454,6 +492,8 @@
       if (!st.swaps) st.swaps = [];
       if (!st.bankAccounts) st.bankAccounts = {};
       if (!st.pendingTransfers) st.pendingTransfers = [];
+      if (!st.nextWeekPreview) st.nextWeekPreview = null;
+      if (!st.seenPreviewBy) st.seenPreviewBy = {};
       return st;
     }
 
@@ -869,7 +909,7 @@
       return changed;
     }
 
-    function createInitialState() {
+    function createInitialState(startDateISO = DEFAULT_START_DATE) {
       const schedules = {};
       const balances = {};
       FAMILY.forEach(p => {
@@ -879,6 +919,7 @@
       const weekVariant = detectWeekVariant();
       return ensureStateShape({
         weekVariant,
+        weekStartDate: startDateISO,
         tasks: generateWeeklyTasks(weekVariant, schedules),
         swaps: [],
         balances,
@@ -888,10 +929,31 @@
         deserters: [],
         schedules,
         nextWeekSchedules: null,
+        nextWeekPreview: null,
+        seenPreviewBy: {},
         passwordHashes: buildInitialHashes(),
         bankAccounts: {},
         pendingTransfers: []
       });
+    }
+
+    function ensureSaturdayNextWeekPreview() {
+      if (!appState) return false;
+      const isWeekend = getTodayName() === 'Sábado' || getTodayName() === 'Domingo';
+      const nextStartISO = addDaysISO(appState.weekStartDate || DEFAULT_START_DATE, 7);
+      if (isWeekend && (!appState.nextWeekPreview || appState.nextWeekPreview.startDate !== nextStartISO)) {
+        const nextVariant = (appState.weekVariant % 4) + 1;
+        const sched = appState.nextWeekSchedules || appState.schedules;
+        appState.nextWeekPreview = {
+          weekVariant: nextVariant,
+          startDate: nextStartISO,
+          publishedAt: nowStamp(),
+          tasks: generateWeeklyTasks(nextVariant, sched)
+        };
+        appState.seenPreviewBy = {};
+        return true;
+      }
+      return false;
     }
 
     function initAppState() {
@@ -899,9 +961,10 @@
       if (loaded) {
         appState = ensureStateShape(loaded);
       } else {
-        appState = createInitialState();
+        appState = createInitialState(DEFAULT_START_DATE);
         safeSave();
       }
+      if (ensureSaturdayNextWeekPreview()) safeSave();
       checkOverdueTasks(false);
     }
 
@@ -1062,6 +1125,50 @@
     window.setAdminSubTab = (t) => { adminSubTab = t; render(); };
     window.setDailyFilterDay = (d) => { dailyFilterDay = d; render(); };
     window.closeModal = () => { modal = null; tempPhoto = null; tempChecks = {}; render(); };
+    window.dismissNextWeekPreview = () => {
+      if (!appState.seenPreviewBy) appState.seenPreviewBy = {};
+      appState.seenPreviewBy[currentUserId] = appState.nextWeekPreview ? appState.nextWeekPreview.startDate : true;
+      safeSave();
+      render();
+      showToast('Aviso marcado como visto.');
+    };
+
+    window.copyMyNextWeekList = () => {
+      if (!appState.nextWeekPreview) return;
+      const myTasks = appState.nextWeekPreview.tasks.filter(t => t.assigneeId === currentUserId);
+      const header = `Quehaceres de ${getPersonName(currentUserId)} — Semana ${appState.nextWeekPreview.weekVariant} (desde ${formatShortDate(appState.nextWeekPreview.startDate)})`;
+      const lines = myTasks.map(t => `• ${t.day} (${t.dueTime}): ${t.title}`);
+      copyText([header, ...lines].join('\n'), 'Horario copiado');
+    };
+
+    window.adminPublishNextWeekPreview = () => {
+      const nextVariant = (appState.weekVariant % 4) + 1;
+      const nextStartISO = addDaysISO(appState.weekStartDate || DEFAULT_START_DATE, 7);
+      const sched = appState.nextWeekSchedules || appState.schedules;
+      appState.nextWeekPreview = {
+        weekVariant: nextVariant,
+        startDate: nextStartISO,
+        publishedAt: nowStamp(),
+        tasks: generateWeeklyTasks(nextVariant, sched)
+      };
+      appState.seenPreviewBy = {};
+      safeSave();
+      render();
+      showToast(`Aviso publicado: todos ya ven su Semana ${nextVariant} (desde ${formatShortDate(nextStartISO)}).`);
+    };
+
+    window.adminResetFromMonday = () => {
+      if (!confirm('¿Reiniciar TODO desde cero para iniciar el lunes 21 de diciembre? Se borrarán deudas, vencidas y movimientos actuales.')) return;
+      const savedPasswords = appState.passwordHashes;
+      const savedBanks = appState.bankAccounts;
+      appState = createInitialState(DEFAULT_START_DATE);
+      appState.passwordHashes = savedPasswords;
+      appState.bankAccounts = savedBanks;
+      safeSave();
+      render();
+      showToast('Todo reiniciado desde cero para el lunes 21 de diciembre.');
+    };
+
 
     // Guardar cuenta bancaria de cada integrante
     window.openBankAccountModal = () => {
@@ -1613,6 +1720,11 @@
       const myBank = appState.bankAccounts[user.id];
       const deserted = hasDesertedThisWeek(user.id);
       const myPendingTr = appState.pendingTransfers.some(x => x.debtorId === user.id && x.status === 'pending');
+      const beforeStart = isBeforeWeekStart();
+      const preview = appState.nextWeekPreview;
+      const previewMyTasks = preview ? preview.tasks.filter(t => t.assigneeId === user.id) : [];
+      const showPreviewBanner = preview && previewMyTasks.length > 0 && appState.seenPreviewBy[user.id] !== preview.startDate;
+
 
       return `
         <div class="space-y-6 animate-pop">
@@ -1658,6 +1770,35 @@
             </div>` : ''}
 
           <div class="space-y-5">${renderGroupedTasks(mine, false)}</div>
+
+            ${beforeStart ? `
+            <div class="bg-teal-50 border border-teal-200 rounded-2xl p-4 text-sm text-teal-900">
+              <strong>Arrancamos mañana (${formatShortDate(appState.weekStartDate)}).</strong> Todo está en cero y aún no se vence ninguna tarea.
+            </div>` : ''}
+
+          ${showPreviewBanner ? `
+            <div class="bg-indigo-50 border border-indigo-200 rounded-3xl p-4 sm:p-5 space-y-3">
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div class="text-[11px] font-extrabold uppercase tracking-wide text-indigo-700">Aviso · Próxima semana</div>
+                  <h3 class="text-base font-extrabold text-indigo-950">Semana ${preview.weekVariant} (desde ${formatShortDate(preview.startDate)})</h3>
+                  <p class="text-xs text-indigo-800 mt-0.5">Estos son todos los quehaceres que te tocarán (${previewMyTasks.length}):</p>
+                </div>
+                <span class="px-2.5 py-1 rounded-full bg-white border border-indigo-200 text-[11px] font-bold text-indigo-700">Actualizado ${preview.publishedAt}</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                ${previewMyTasks.map(t => `
+                  <div class="bg-white/90 border border-indigo-100 rounded-xl px-3 py-2 text-xs flex items-center justify-between gap-2">
+                    <span class="font-bold text-slate-800">${t.title}</span>
+                    <span class="text-indigo-700 font-semibold whitespace-nowrap">${DAY_SHORT[t.day]} · ${t.dueTime}</span>
+                  </div>
+                `).join('')}
+              </div>
+              <div class="flex flex-wrap gap-2 pt-1">
+                <button type="button" onclick="dismissNextWeekPreview()" class="px-4 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold">Entendido</button>
+                <button type="button" onclick="copyMyNextWeekList()" class="px-4 py-2 rounded-xl bg-white border border-indigo-200 hover:bg-indigo-100 text-indigo-800 text-xs font-bold">Copiar mi lista</button>
+              </div>
+            </div>` : ''}
 
           ${isParent && ami.length ? `
             <div class="space-y-2.5 pt-2">
@@ -2068,7 +2209,11 @@
                   <h3 class="font-bold text-slate-900 text-sm">Disponibilidad por integrante</h3>
                   <p class="text-[11px] text-slate-500">Marca en qué turnos puede cada persona.</p>
                 </div>
-                <button onclick="saveAndRecalculateAll()" class="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold">Guardar y recalcular</button>
+                <div class="flex flex-wrap gap-2">
+                  <button onclick="adminPublishNextWeekPreview()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">Avisar próxima semana</button>
+                  <button onclick="adminResetFromMonday()" class="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold">Reiniciar desde lun 21 dic</button>
+                  <button onclick="saveAndRecalculateAll()" class="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold">Guardar y recalcular</button>
+                </div>
               </div>
               <div class="flex flex-wrap gap-3 text-xs bg-slate-50 border border-slate-200 rounded-2xl p-3">
                 <label class="inline-flex items-center gap-2 font-semibold cursor-pointer">
