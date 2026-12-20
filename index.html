@@ -570,8 +570,8 @@
       } catch (e) {
         // Respaldo silencioso en memoria
       }
-      // Sincronización con Firebase Firestore
-      if (window.__casaFirestoreSync) {
+      // Solo sincroniza con Firebase cuando ya se confirmó la lectura inicial desde la nube
+      if (remoteHydrated && window.__casaFirestoreSync) {
         try { window.__casaFirestoreSync(appState); } catch (e) {}
       }
     }
@@ -1054,13 +1054,15 @@
       return false;
     }
 
+    let remoteHydrated = false;
+
     function initAppState() {
       const loaded = safeLoad();
       if (loaded) {
         appState = ensureStateShape(loaded);
       } else {
+        // Estado temporal en memoria; NO se guarda en Firebase hasta leer si ya existe en la nube
         appState = createInitialState(DEFAULT_START_DATE);
-        safeSave();
       }
       const expectedWeek = detectWeekVariant(appState.weekStartDate || DEFAULT_START_DATE);
       if (appState.weekVariant !== expectedWeek) {
@@ -1068,9 +1070,8 @@
         if (appState.nextWeekPreview && appState.nextWeekPreview.startDate === appState.weekStartDate) {
           appState.nextWeekPreview.weekVariant = expectedWeek;
         }
-        safeSave();
       }
-      if (ensureSaturdayNextWeekPreview()) safeSave();
+      ensureSaturdayNextWeekPreview();
       try {
         const savedUid = localStorage.getItem(SESSION_KEY);
         if (savedUid && FAMILY.some(p => p.id === savedUid)) {
@@ -3101,7 +3102,16 @@
     };
 
     onSnapshot(stateRef, (snap) => {
-      if (ignoreNextSnapshot || !snap.exists()) return;
+      if (ignoreNextSnapshot) return;
+      if (!snap.exists()) {
+        // Es la primera vez en la historia: ahora sí se sube el estado inicial
+        remoteHydrated = true;
+        if (window.__casaFirestoreSync && appState) {
+          window.__casaFirestoreSync(appState);
+        }
+        return;
+      }
+      remoteHydrated = true;
       const data = snap.data();
       if (data && data.payload) {
         try {
