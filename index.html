@@ -761,6 +761,28 @@
       const nowMins = now.getHours() * 60 + now.getMinutes();
       const myName = getPersonName(currentUserId);
 
+      // Aviso automático del nuevo día (una vez por día por usuario)
+      const dailyKey = `daily-${todayISO}-${currentUserId}`;
+      if (!wasAlertSent(dailyKey)) {
+        const myTodayTasks = appState.tasks.filter(
+          t => t.assigneeId === currentUserId && t.day === today && t.status === 'pending'
+        );
+        if (myTodayTasks.length > 0) {
+          markAlertSent(dailyKey);
+          const listTxt = myTodayTasks
+            .sort((a, b) => parseTimeToMinutes(a.dueTime) - parseTimeToMinutes(b.dueTime))
+            .map(t => `${t.title} (${t.dueTime})`)
+            .join(', ');
+          addNotification(
+            currentUserId,
+            'schedule',
+            `Tus quehaceres de hoy (${today})`,
+            `Hoy tienes ${myTodayTasks.length} tarea(s): ${listTxt}.`
+          );
+          safeSave();
+        }
+      }
+
       appState.tasks.forEach(t => {
         if (t.assigneeId !== currentUserId || t.day !== today || t.status !== 'pending') return;
         const dueMins = parseTimeToMinutes(t.dueTime);
