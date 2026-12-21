@@ -8,9 +8,13 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  if (event.action === 'snooze') return; // Solo la cierra por ahora
+
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-      if (clients.length > 0) return clients[0].focus();
+      if (clients.length > 0) {
+        return clients[0].focus();
+      }
       return self.clients.openWindow('./');
     })
   );
