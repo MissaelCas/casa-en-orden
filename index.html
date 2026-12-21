@@ -701,6 +701,15 @@
       const now = new Date();
       const nowMins = now.getHours() * 60 + now.getMinutes();
       const myName = getPersonName(currentUserId);
+      const player = appState.boardGame?.players?.[currentUserId];
+      const streakKey = 'streak-' + todayISO + '-' + currentUserId;
+      if (now.getHours() >= 18 && player?.streak >= 2 &&
+          player.lastApprovalDate === addDaysISO(todayISO, -1) && !wasAlertSent(streakKey)) {
+        markAlertSent(streakKey);
+        addNotification(currentUserId, 'schedule', '🔥 Tu racha sigue viva',
+          'Llevas ' + player.streak + ' días con tareas aprobadas. Si hoy tienes una tarea pendiente, puedes mantener tu racha.', null, streakKey);
+        changed = true;
+      }
 
       // Un resumen al día por persona evita llenar la bandeja.
       const dailyKey = `daily-${todayISO}-${currentUserId}`;
@@ -2674,11 +2683,12 @@
             </div>
           </div>
           <nav id="main-tabs" aria-label="Secciones" class="max-w-6xl mx-auto px-4 pb-2 flex gap-1.5 overflow-x-auto no-scrollbar">
-            ${tabs.map(t => `
+            ${tabs.filter(t => ['mi-hoy', 'diaria', 'semanal'].includes(t.id)).map(t => `
               <button type="button" ${activeTab === t.id ? 'aria-current="page"' : ''} onclick="setTab('${t.id}')" class="px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${activeTab === t.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
                 ${t.label}
               </button>
             `).join('')}
+            <button type="button" onclick="openMoreSections()" class="px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap ${!['mi-hoy', 'diaria', 'semanal'].includes(activeTab) ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}">Más secciones</button>
           </nav>
         </header>
       `;
@@ -3678,8 +3688,26 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
 
+    window.openMoreSections = () => { modal = { type: 'more-sections' }; render(); };
+    window.goToSection = section => { modal = null; setTab(section); };
+
     function renderModal() {
       if (!modal) return '';
+
+      if (modal.type === 'more-sections') {
+        const sections = [
+          ['juego', '🐍 Juego y logros'], ['perfiles', '👥 Familia'],
+          ['libres', '📋 Tareas libres'], ['cambios', '🔄 Cambios de tareas']
+        ];
+        if (isSupervisor(currentUserId)) sections.push(['admin', '⚙️ Administración']);
+        return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="closeModal()">
+          <div role="dialog" aria-modal="true" aria-label="Más secciones" class="bg-white rounded-3xl p-5 w-full max-w-md space-y-3" onclick="event.stopPropagation()">
+            <h3 class="text-xl font-extrabold">Explorar la casa</h3>
+            <p class="text-xs text-slate-600">Encuentra el juego, los cambios y las demás herramientas.</p>
+            ${sections.map(([id, label]) => `<button type="button" onclick="goToSection('${id}')" class="block w-full text-left rounded-xl bg-slate-100 p-3 text-sm font-bold ${activeTab === id ? 'ring-2 ring-teal-500' : ''}">${label}</button>`).join('')}
+            <button type="button" onclick="closeModal()" class="w-full rounded-xl border p-2 text-sm">Cerrar</button>
+          </div></div>`;
+      }
 
       if (modal.type === 'sync-details') {
         return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="closeModal()">
