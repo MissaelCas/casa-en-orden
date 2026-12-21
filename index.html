@@ -1686,6 +1686,7 @@
     };
 
     window.openNotificationTarget = (type, taskId = null, nid = null) => {
+      const notification = (appState.notifications || []).find(n => n.id === nid);
       if (nid) {
         const n = (appState.notifications || []).find(x => x.id === nid);
         if (n) {
@@ -1695,7 +1696,14 @@
         }
       }
 
-      if (type === 'swap') {
+      if (nid?.startsWith('alert-streak-') || type === 'game') {
+        activeTab = 'juego';
+      } else if (type === 'profile') {
+        activeTab = 'perfiles';
+      } else if (type === 'photo' && !taskId && isSupervisor(currentUserId)) {
+        activeTab = 'admin';
+        adminSubTab = 'revision';
+      } else if (type === 'swap') {
         activeTab = 'cambios';
       } else if (type === 'pool') {
         activeTab = 'libres';
@@ -1710,7 +1718,7 @@
 
       render();
 
-      if (taskId && appState.tasks.some(t => t.id === taskId)) {
+      if (taskId && !['game', 'profile', 'swap', 'pool', 'balance'].includes(type) && appState.tasks.some(t => t.id === taskId)) {
         openTaskDetail(taskId);
       }
     };
@@ -2498,6 +2506,8 @@
         game.perfectWeeks.push(key);
         player.points += 5;
         awardBoardBadge(player, 'perfect');
+        addNotification(person.id, 'game', '💎 Semana impecable',
+          'Ganaste 5 puntos de juego por tus tareas a tiempo.', null, 'perfect-' + key);
       });
     }
 
@@ -2566,6 +2576,8 @@
         player.wins++;
         player.points += 10;
         if (player.wins >= 3) awardBoardBadge(player, 'champion');
+        addNotification(task.assigneeId, 'game', '🏆 ¡Ronda ganada!',
+          'Llegaste a la meta y ganaste 10 puntos extra.', null, 'win-' + key);
       }
       game.credited.push(key);
       game.recent.unshift({ id: 'move-' + key, userId: task.assigneeId, from, landing, to, won, round: game.round });
@@ -3536,6 +3548,8 @@
         swap:     { label: 'Cambio',  cls: 'bg-purple-100 text-purple-800' },
         pool:     { label: 'Libres',  cls: 'bg-amber-100 text-amber-800' },
         photo:    { label: 'Foto',    cls: 'bg-cyan-100 text-cyan-800' },
+        game:     { label: 'Juego',   cls: 'bg-indigo-100 text-indigo-800' },
+        profile:  { label: 'Familia', cls: 'bg-teal-100 text-teal-800' },
         extra:    { label: 'Extra',   cls: 'bg-slate-200 text-slate-800' }
       };
 
