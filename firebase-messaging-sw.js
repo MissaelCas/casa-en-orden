@@ -13,14 +13,15 @@ firebase.initializeApp({
 const messaging = firebase.messaging();
 
 messaging.onBackgroundMessage((payload) => {
-  const title = payload.notification?.title || payload.data?.title || 'Casa en Orden';
+  const title = payload.data?.title || payload.notification?.title || 'Casa en Orden';
+  const body = payload.data?.body || payload.notification?.body || 'Tienes un aviso nuevo';
   const options = {
-    body: payload.notification?.body || payload.data?.body || '',
+    body,
     vibrate: [300, 120, 300, 120, 500],
     requireInteraction: true,
     data: { url: payload.data?.url || './' }
   };
-  self.registration.showNotification(title, options);
+  return self.registration.showNotification(title, options);
 });
 
 self.addEventListener('notificationclick', (event) => {
