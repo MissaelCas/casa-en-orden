@@ -54,7 +54,6 @@ async function sendToUser(tokensMap, userId, title, body, url = './') {
     try {
       await messaging.send({
         token,
-        notification: { title, body },
         data: { title, body, url }
       });
     } catch (err) {
