@@ -607,16 +607,26 @@
       } catch (e) {}
     }
 
+    const VAPID_KEY = 'BLR3_JTRhiDWGUDZXgyc7Oh5fHgKhXSFwyjmiRXVlQ6oIAJ1J6OVQpEA6dSAgAtwaJVxcRHoob9I9N-oHLE1Hio';
+
     window.requestNotificationPermission = async () => {
       if (!('Notification' in window)) {
         return showToast('Tu navegador no soporta notificaciones.', 'warning');
       }
       const perm = await Notification.requestPermission();
-      if (perm === 'granted') {
-        await showPhoneNotification('Casa en Orden', 'Las alertas con sonido ya están activas.');
-        showToast('Notificaciones activadas.');
-      } else {
-        showToast('Permiso denegado. Actívalo en ajustes del navegador.', 'warning');
+      if (perm !== 'granted') {
+        return showToast('Permiso denegado. Actívalo en ajustes del teléfono.', 'warning');
+      }
+
+      try {
+        if (window.__registerPushToken) {
+          await window.__registerPushToken(VAPID_KEY, currentUserId);
+          showToast('Alertas en segundo plano activadas.');
+        }
+        await showPhoneNotification('Casa en Orden', '¡Listo! Ya te avisará aunque tengas la app cerrada.');
+      } catch (err) {
+        console.error('FCM error:', err);
+        showToast('No se pudo registrar el token push.', 'warning');
       }
       render();
     };
@@ -3267,6 +3277,7 @@
     import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
     import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-analytics.js";
     import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
+    import { getMessaging, getToken } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-messaging.js";
 
     // Your web app's Firebase configuration
     const firebaseConfig = {
@@ -3283,6 +3294,17 @@
     const app = initializeApp(firebaseConfig);
     const analytics = getAnalytics(app);
     const db = getFirestore(app);
+    const messaging = getMessaging(app);
+
+    window.__registerPushToken = async (vapidKey, userId) => {
+      const reg = await navigator.serviceWorker.register('./firebase-messaging-sw.js');
+      const token = await getToken(messaging, { vapidKey, serviceWorkerRegistration: reg });
+      if (token && userId) {
+        await setDoc(doc(db, "pushTokens", userId), { token, updatedAt: Date.now() }, { merge: true });
+      }
+      return token;
+    };
+
     const stateRef = doc(db, "casa_en_orden", "state");
     let ignoreNextSnapshot = false;
 
