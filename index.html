@@ -355,6 +355,7 @@
     let overdueInterval = null;
     let modal = null;
     let tempPhoto = null;
+    let photoSelectionVersion = 0;
     let tempChecks = {};
     let lastRecalcMsg = '';
     let weeklyOnlyMine = false;
@@ -755,7 +756,7 @@
       if (!appState || !currentUserId || isBeforeWeekStart()) return;
       const today = getTodayName();
       const todayISO = toLocalISODate();
-      if (isBeforeWeekStart()) return;
+      let changed = false;
       const now = new Date();
       const nowMins = now.getHours() * 60 + now.getMinutes();
       const myName = getPersonName(currentUserId);
@@ -764,7 +765,7 @@
       const dailyKey = `daily-${todayISO}-${currentUserId}`;
       if (!wasAlertSent(dailyKey)) {
         const myTodayTasks = appState.tasks.filter(
-          t => t.assigneeId === currentUserId && t.day === today && t.status === 'pending'
+          t => !t.previousWeekStart && t.assigneeId === currentUserId && t.day === today && t.status === 'pending'
         );
         if (myTodayTasks.length > 0) {
           markAlertSent(dailyKey);
@@ -778,36 +779,38 @@
             `Tus quehaceres de hoy (${today})`,
             `Hoy tienes ${myTodayTasks.length} tarea(s): ${listTxt}.`
           );
-          safeSave();
+          changed = true;
         }
       }
 
       appState.tasks.forEach(t => {
-        if (t.assigneeId !== currentUserId || t.day !== today || t.status !== 'pending') return;
+        if (t.previousWeekStart || t.assigneeId !== currentUserId || t.day !== today || t.status !== 'pending') return;
         const dueMins = parseTimeToMinutes(t.dueTime);
         const diff = dueMins - nowMins;
 
         // Aviso 30 min antes (usando el nombre real de la tarea)
         if (diff > 0 && diff <= 30) {
-          const key = `soon-${todayISO}-${t.id}`;
+          const key = `soon-${todayISO}-${currentUserId}-${t.id}`;
           if (!wasAlertSent(key)) {
             markAlertSent(key);
             const [title, msg] = getTaskAlertCopy('soon', myName, t.title, diff);
             addNotification(currentUserId, 'overdue', title, msg, t.id);
-            safeSave();
+            changed = true;
           }
         }
         // Aviso al entrar en tolerancia (usando el nombre real de la tarea)
         if (diff <= 0 && diff > -120) {
-          const key = `grace-${todayISO}-${t.id}`;
+          const key = `grace-${todayISO}-${currentUserId}-${t.id}`;
           if (!wasAlertSent(key)) {
             markAlertSent(key);
             const [title, msg] = getTaskAlertCopy('grace', myName, t.title);
             addNotification(currentUserId, 'overdue', title, msg, t.id);
-            safeSave();
+            changed = true;
           }
         }
       });
+      if (changed) safeSave();
+      return changed;
     }
 
     function addNotification(userId, type, title, message, taskId = null) {
@@ -1522,19 +1525,28 @@
 
     function compressImage(file) {
       return new Promise((resolve, reject) => {
+        if (file.type && !file.type.startsWith('image/')) {
+          reject(new Error('Selecciona una imagen.'));
+          return;
+        }
         const reader = new FileReader();
         reader.onerror = reject;
         reader.onload = (e) => {
           const img = new Image();
           img.onerror = reject;
           img.onload = () => {
-            const canvas = document.createElement('canvas');
-            const maxW = 640;
-            const scale = Math.min(1, maxW / img.width);
-            canvas.width = Math.round(img.width * scale);
-            canvas.height = Math.round(img.height * scale);
-            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-            resolve(canvas.toDataURL('image/jpeg', 0.65));
+            try {
+              if (!img.width || !img.height) throw new Error('Imagen vacía.');
+              const canvas = document.createElement('canvas');
+              const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
+              canvas.width = Math.max(1, Math.round(img.width * scale));
+              canvas.height = Math.max(1, Math.round(img.height * scale));
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              resolve(canvas.toDataURL('image/jpeg', 0.78));
+            } catch (err) { reject(err); }
           };
           img.src = e.target.result;
         };
@@ -1619,26 +1631,13 @@
     };
     window.setTab = (t) => {
       activeTab = t;
-      if (t === 'notifs' && appState.notifications && currentUserId) {
-        let changed = false;
-        appState.notifications.forEach(n => {
-          if (n.userId === 'all' || n.userId === currentUserId) {
-            if (!n.readBy) n.readBy = [];
-            if (!n.readBy.includes(currentUserId)) {
-              n.readBy.push(currentUserId);
-              changed = true;
-            }
-          }
-        });
-        if (changed) safeSave();
-      }
       checkOverdueTasks(false);
       render();
     };
     window.setAdminSubTab = (t) => { adminSubTab = t; render(); };
     window.setDailyFilterDay = (d) => { dailyFilterDay = d; render(); };
     window.toggleWeeklyOnlyMine = () => { weeklyOnlyMine = !weeklyOnlyMine; render(); };
-    window.closeModal = () => { modal = null; tempPhoto = null; tempChecks = {}; render(); };
+    window.closeModal = () => { photoSelectionVersion++; modal = null; tempPhoto = null; tempChecks = {}; render(); };
     window.markAllNotificationsRead = () => {
       if (!appState.notifications) return;
       appState.notifications.forEach(n => {
@@ -1878,6 +1877,7 @@
 
     // Tareas
     window.openTaskDetail = (taskId) => {
+      photoSelectionVersion++;
       tempPhoto = null;
       tempChecks = {};
       modal = { type: 'detail', data: { taskId } };
@@ -1895,26 +1895,52 @@
       if (!t || !btn) return;
       const allChecked = (t.checklist || []).every((_, i) => !!tempChecks[i]);
       btn.disabled = !(allChecked && !!tempPhoto);
+      const progress = document.getElementById('detail-check-progress');
+      if (progress) progress.textContent = `${(t.checklist || []).filter((_, i) => !!tempChecks[i]).length}/${(t.checklist || []).length} marcados`;
     }
 
     window.onPhotoPicked = async (e, taskId) => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
+      e.target.value = '';
+      resetTaskPhoto(taskId);
+      const version = ++photoSelectionVersion;
+      const message = document.getElementById('detail-photo-message');
+      if (message) message.textContent = 'Preparando foto…';
       try {
-        tempPhoto = await compressImage(file);
+        const photo = await compressImage(file);
+        if (version !== photoSelectionVersion || modal?.type !== 'detail' || modal.data.taskId !== taskId) return;
+        tempPhoto = photo;
         const img = document.getElementById('detail-photo-preview');
         const ph = document.getElementById('detail-photo-placeholder');
         if (img) { img.src = tempPhoto; img.classList.remove('hidden'); }
         if (ph) ph.classList.add('hidden');
+        const currentMessage = document.getElementById('detail-photo-message');
+        if (currentMessage) currentMessage.textContent = 'Foto lista para enviar.';
+        document.getElementById('detail-photo-remove')?.classList.remove('hidden');
         updateConfirmState(taskId);
       } catch (err) {
+        if (version !== photoSelectionVersion) return;
+        resetTaskPhoto(taskId);
         showToast('No se pudo cargar la foto.', 'error');
       }
     };
 
+    window.resetTaskPhoto = (taskId) => {
+      photoSelectionVersion++;
+      tempPhoto = null;
+      const img = document.getElementById('detail-photo-preview');
+      if (img) { img.removeAttribute('src'); img.classList.add('hidden'); }
+      document.getElementById('detail-photo-placeholder')?.classList.remove('hidden');
+      document.getElementById('detail-photo-remove')?.classList.add('hidden');
+      const message = document.getElementById('detail-photo-message');
+      if (message) message.textContent = '';
+      updateConfirmState(taskId);
+    };
+
     window.confirmTaskWithPhoto = (taskId) => {
       const t = appState.tasks.find(x => x.id === taskId);
-      if (!t || !tempPhoto) return;
+      if (!t || !tempPhoto || !(t.checklist || []).every((_, i) => !!tempChecks[i])) return;
       t.status = 'review';
       t.photo = tempPhoto;
       t.completedAt = nowStamp();
@@ -2330,8 +2356,9 @@
       const adminAlerts = pendingReviews + pendingTrCount;
 
       const unreadNotifs = getUnreadNotificationsCount(user.id);
+      const todayPending = appState.tasks.filter(t => !t.previousWeekStart && t.assigneeId === user.id && t.day === getTodayName() && t.status === 'pending').length;
       const tabs = [
-        { id: 'mi-hoy',  label: 'Mi Hoy' },
+        { id: 'mi-hoy',  label: todayPending && !isBeforeWeekStart() ? `Mi Hoy (${todayPending})` : 'Mi Hoy' },
         { id: 'diaria',  label: 'Diaria' },
         { id: 'semanal', label: 'Semanal' },
         { id: 'libres',  label: openPoolCount ? `Libres (${openPoolCount})` : 'Libres' },
@@ -2364,9 +2391,9 @@
               <button onclick="logout()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700">Salir</button>
             </div>
           </div>
-          <nav class="max-w-6xl mx-auto px-4 pb-2 flex gap-1.5 overflow-x-auto no-scrollbar">
+          <nav id="main-tabs" aria-label="Secciones" class="max-w-6xl mx-auto px-4 pb-2 flex gap-1.5 overflow-x-auto no-scrollbar">
             ${tabs.map(t => `
-              <button onclick="setTab('${t.id}')" class="px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${activeTab === t.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+              <button type="button" ${activeTab === t.id ? 'aria-current="page"' : ''} onclick="setTab('${t.id}')" class="px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${activeTab === t.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
                 ${t.label}
               </button>
             `).join('')}
@@ -2398,7 +2425,8 @@
         return `<div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-sm text-slate-500">No hay quehaceres registrados para este filtro.</div>`;
       }
       return ['Mañana', 'Tarde', 'Noche', 'Semanal'].map(slot => {
-        const items = list.filter(t => t.slot === slot);
+        const items = list.filter(t => t.slot === slot)
+          .sort((a, b) => parseTimeToMinutes(a.dueTime) - parseTimeToMinutes(b.dueTime));
         if (!items.length) return '';
         return `
           <div class="space-y-2.5">
@@ -2439,10 +2467,13 @@
         const diff = parseTimeToMinutes(t.dueTime) - nowMins;
         return diff > 0 && diff <= 30;
       });
-      const myWeekTasks = appState.tasks.filter(t => t.assigneeId === user.id && !t.fromDeserterId);
+      const myWeekTasks = appState.tasks.filter(t => !t.previousWeekStart && t.assigneeId === user.id && !t.fromDeserterId);
       const myWeekDone = myWeekTasks.filter(t => t.status === 'completed' || t.status === 'review').length;
       const myTodayDone = mine.filter(t => t.status === 'completed' || t.status === 'review').length;
       const pctWeek = myWeekTasks.length ? Math.round((myWeekDone / myWeekTasks.length) * 100) : 0;
+      const pctToday = mine.length ? Math.round((myTodayDone / mine.length) * 100) : 0;
+      const nextTask = [...mine].filter(t => t.status === 'pending')
+        .sort((a, b) => parseTimeToMinutes(a.dueTime) - parseTimeToMinutes(b.dueTime))[0];
 
       return `
         <div class="space-y-6 animate-pop">
@@ -2496,6 +2527,11 @@
             <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
               <div class="h-full bg-teal-600 rounded-full transition-all" style="width:${pctWeek}%"></div>
             </div>
+            <div class="text-xs font-bold text-slate-600">Hoy · ${pctToday}%</div>
+            <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+              <div class="h-full bg-emerald-500 rounded-full" style="width:${pctToday}%"></div>
+            </div>
+            ${nextTask ? `<button type="button" onclick="openTaskDetail('${nextTask.id}')" class="w-full text-left mt-2 rounded-xl bg-teal-50 border border-teal-200 px-3 py-2.5 text-xs font-bold text-teal-900">Siguiente pendiente · ${nextTask.title} · ${nextTask.dueTime}</button>` : ''}
           </div>` : ''}
 
           ${user.id !== 'amisadai' ? `
@@ -3350,22 +3386,33 @@
 
               ${canSubmit ? `
                 <div class="space-y-2">
-                  <div class="text-xs font-bold text-slate-700">Marca cada punto antes de enviar:</div>
+                  <div class="flex justify-between gap-2 text-xs font-bold text-slate-700"><span>Marca cada punto antes de enviar</span><span id="detail-check-progress">${(t.checklist || []).filter((_, i) => !!tempChecks[i]).length}/${(t.checklist || []).length} marcados</span></div>
                   ${(t.checklist || []).map((item, idx) => `
                     <label class="flex items-start gap-2 text-xs text-slate-700 bg-slate-50 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                      <input type="checkbox" onchange="toggleCheck('${t.id}', ${idx}, this.checked)" class="mt-0.5 w-4 h-4 rounded" />
+                      <input type="checkbox" ${tempChecks[idx] ? 'checked' : ''} onchange="toggleCheck('${t.id}', ${idx}, this.checked)" class="mt-0.5 w-4 h-4 rounded" />
                       <span>${item}</span>
                     </label>
                   `).join('')}
                 </div>
-                <label class="block border-2 border-dashed border-slate-300 rounded-2xl p-4 text-center cursor-pointer hover:bg-slate-50">
-                  <input type="file" accept="image/*" class="hidden" onchange="onPhotoPicked(event, '${t.id}')" />
-                  <img id="detail-photo-preview" class="hidden w-full max-h-52 object-cover rounded-xl mx-auto" />
-                  <div id="detail-photo-placeholder">
+                <div class="border-2 border-dashed border-slate-300 rounded-2xl p-4 text-center space-y-3">
+                  <img id="detail-photo-preview" alt="Vista previa de la foto" ${tempPhoto ? `src="${tempPhoto}"` : ''} class="${tempPhoto ? '' : 'hidden'} w-full max-h-52 object-contain rounded-xl mx-auto" />
+                  <div id="detail-photo-placeholder" class="${tempPhoto ? 'hidden' : ''}">
                     <div class="text-2xl">📸</div>
-                    <div class="text-xs font-bold text-slate-700">Subir o tomar foto</div>
+                    <div class="text-xs font-bold text-slate-700">Agrega una foto del resultado</div>
                   </div>
-                </label>
+                  <div class="grid grid-cols-2 gap-2">
+                    <label class="relative cursor-pointer rounded-xl bg-teal-700 text-white px-3 py-2.5 text-xs font-bold focus-within:ring-2 focus-within:ring-teal-400">
+                      Tomar foto
+                      <input type="file" accept="image/*" capture="environment" class="sr-only" onchange="onPhotoPicked(event, '${t.id}')" />
+                    </label>
+                    <label class="relative cursor-pointer rounded-xl bg-slate-100 text-slate-800 px-3 py-2.5 text-xs font-bold focus-within:ring-2 focus-within:ring-teal-400">
+                      Elegir archivo
+                      <input type="file" accept="image/*" class="sr-only" onchange="onPhotoPicked(event, '${t.id}')" />
+                    </label>
+                  </div>
+                  <p id="detail-photo-message" role="status" class="text-xs text-slate-600">${tempPhoto ? 'Foto lista para enviar.' : ''}</p>
+                  <button id="detail-photo-remove" type="button" onclick="resetTaskPhoto('${t.id}')" class="${tempPhoto ? '' : 'hidden'} text-xs font-bold text-rose-700">Quitar foto</button>
+                </div>
               ` : t.photo ? `<img src="${t.photo}" class="w-full max-h-60 object-cover rounded-2xl border border-slate-200" />` : ''}
 
               <div class="flex flex-col gap-2">
@@ -3373,7 +3420,7 @@
                   <button onclick="claimPoolTask('${t.id}')" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold">Agarrar tarea (+${fmtMoney(t.bountyAmount)})</button>
                 ` : ''}
                 ${canSubmit ? `
-                  <button id="detail-confirm-btn" onclick="confirmTaskWithPhoto('${t.id}')" disabled class="w-full py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white text-sm font-bold">Enviar a revisión</button>
+                  <button id="detail-confirm-btn" onclick="confirmTaskWithPhoto('${t.id}')" ${tempPhoto && (t.checklist || []).every((_, i) => !!tempChecks[i]) ? '' : 'disabled'} class="w-full py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white text-sm font-bold">Enviar a revisión</button>
                   ${!t.fromDeserterId ? `<button onclick="openSwapFromDetail('${t.id}')" class="w-full py-2.5 rounded-xl bg-purple-50 text-purple-800 border border-purple-200 text-sm font-bold">Pedir cambio</button>` : ''}
                 ` : ''}
                 ${isSupervisor(currentUserId) && isTaskInGracePeriod(t) && t.assigneeId && t.assigneeId !== 'mama' && t.assigneeId !== 'amisadai' ? `
@@ -3482,6 +3529,7 @@
     function render() {
       const root = document.getElementById('app');
       if (!root || !appState) return;
+      const tabScroll = document.getElementById('main-tabs')?.scrollLeft || 0;
       if (!currentUserId) {
         root.innerHTML = renderLogin();
         return;
@@ -3495,6 +3543,17 @@
       else if (activeTab === 'notifs') body = renderNotificaciones();
       else if (activeTab === 'admin' && isSupervisor(currentUserId)) body = renderAdmin();
       root.innerHTML = `${renderHeader()}<main class="max-w-6xl w-full mx-auto px-4 py-6 flex-1">${body}</main>${renderModal()}`;
+      const nav = document.getElementById('main-tabs');
+      if (nav) {
+        nav.scrollLeft = tabScroll;
+        const selected = nav.querySelector('[aria-current="page"]');
+        if (selected) {
+          const bounds = nav.getBoundingClientRect();
+          const item = selected.getBoundingClientRect();
+          if (item.left < bounds.left) nav.scrollLeft -= bounds.left - item.left + 12;
+          else if (item.right > bounds.right) nav.scrollLeft += item.right - bounds.right + 12;
+        }
+      }
     }
 
     // =========================================================================
@@ -3556,8 +3615,9 @@
         const advanced = advanceScheduleIfNeeded();
         const previewUpdated = ensureSaturdayNextWeekPreview();
         if (previewUpdated) safeSave();
-        checkUpcomingAlerts();
-        if (checkOverdueTasks(true) || advanced || previewUpdated || dayChanged) render();
+        const alertsUpdated = checkUpcomingAlerts();
+        const overdueUpdated = checkOverdueTasks(true);
+        if ((overdueUpdated || advanced || previewUpdated || dayChanged || alertsUpdated) && !modal) render();
       }, 60000);
 
       setTimeout(() => {
