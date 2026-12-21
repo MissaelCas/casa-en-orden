@@ -537,6 +537,115 @@
       return st;
     }
 
+    let swReg = null;
+    const ALERT_CACHE_KEY = 'casa_en_orden_alerted_keys';
+    let alertedKeys = {};
+    try { alertedKeys = JSON.parse(localStorage.getItem(ALERT_CACHE_KEY) || '{}'); } catch (e) {}
+
+    function markAlertSent(key) {
+      alertedKeys[key] = Date.now();
+      try { localStorage.setItem(ALERT_CACHE_KEY, JSON.stringify(alertedKeys)); } catch (e) {}
+    }
+
+    function wasAlertSent(key) {
+      return !!alertedKeys[key];
+    }
+
+    // Sonido doble tipo campana (no requiere archivos MP3 externos)
+    function playAlertSound() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const playTone = (freq, start, duration) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, ctx.currentTime + start);
+          gain.gain.setValueAtTime(0.001, ctx.currentTime + start);
+          gain.gain.exponentialRampToValueAtTime(0.22, ctx.currentTime + start + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + start + duration);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(ctx.currentTime + start);
+          osc.stop(ctx.currentTime + start + duration);
+        };
+        playTone(660, 0, 0.22);
+        playTone(880, 0.18, 0.32);
+      } catch (e) {}
+    }
+
+    async function showPhoneNotification(title, body) {
+      playAlertSound();
+      if (navigator.vibrate) {
+        try { navigator.vibrate([200, 100, 200]); } catch (e) {}
+      }
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      const options = {
+        body,
+        vibrate: [200, 100, 200],
+        renotify: true,
+        tag: 'casa-en-orden-' + title.slice(0, 20)
+      };
+      try {
+        if (swReg && swReg.showNotification) {
+          await swReg.showNotification(title, options);
+        } else {
+          new Notification(title, options);
+        }
+      } catch (e) {}
+    }
+
+    window.requestNotificationPermission = async () => {
+      if (!('Notification' in window)) {
+        return showToast('Tu navegador no soporta notificaciones.', 'warning');
+      }
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') {
+        await showPhoneNotification('Casa en Orden', 'Las alertas con sonido ya están activas.');
+        showToast('Notificaciones activadas.');
+      } else {
+        showToast('Permiso denegado. Actívalo en ajustes del navegador.', 'warning');
+      }
+      render();
+    };
+
+    window.testPhoneAlert = async () => {
+      await showPhoneNotification('Prueba · Casa en Orden', 'Así sonarán tus avisos de quehaceres pendientes.');
+      showToast('Alerta de prueba enviada.');
+    };
+
+    function checkUpcomingAlerts() {
+      if (!appState || !currentUserId || isBeforeWeekStart()) return;
+      const today = getTodayName();
+      const todayISO = toLocalISODate();
+      const now = new Date();
+      const nowMins = now.getHours() * 60 + now.getMinutes();
+
+      appState.tasks.forEach(t => {
+        if (t.assigneeId !== currentUserId || t.day !== today || t.status !== 'pending') return;
+        const dueMins = parseTimeToMinutes(t.dueTime);
+        const diff = dueMins - nowMins;
+
+        // Aviso 30 min antes
+        if (diff > 0 && diff <= 30) {
+          const key = `soon-${todayISO}-${t.id}`;
+          if (!wasAlertSent(key)) {
+            markAlertSent(key);
+            showPhoneNotification(`Por vencer: ${t.title}`, `Te quedan ${diff} min (${t.dueTime}).`);
+          }
+        }
+        // Aviso al entrar en tolerancia
+        if (diff <= 0 && diff > -120) {
+          const key = `grace-${todayISO}-${t.id}`;
+          if (!wasAlertSent(key)) {
+            markAlertSent(key);
+            showPhoneNotification(`En tolerancia: ${t.title}`, `Ya pasó las ${t.dueTime}. Hazla pronto para evitar deuda.`);
+          }
+        }
+      });
+    }
+
     function addNotification(userId, type, title, message, taskId = null) {
       if (!appState) return;
       if (!appState.notifications) appState.notifications = [];
@@ -550,6 +659,9 @@
         createdAt: nowStamp(),
         readBy: []
       });
+      if (userId === 'all' || userId === currentUserId) {
+        showPhoneNotification(title, message);
+      }
       if (appState.notifications.length > 150) {
         appState.notifications = appState.notifications.slice(0, 150);
       }
@@ -2093,6 +2205,19 @@
             </div>
           </div>
 
+          ${('Notification' in window) ? `
+            <div class="bg-white rounded-2xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <div class="font-bold text-slate-800">Alertas en este dispositivo</div>
+                <div class="text-slate-500">${Notification.permission === 'granted' ? 'Activadas con sonido y vibración.' : 'Actívalas para que te avise antes de vencer.'}</div>
+              </div>
+              <div class="flex gap-2">
+                ${Notification.permission === 'granted'
+                  ? `<button type="button" onclick="testPhoneAlert()" class="px-3.5 py-2 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 font-bold">Probar sonido</button>`
+                  : `<button type="button" onclick="requestNotificationPermission()" class="px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold">Activar alertas</button>`}
+              </div>
+            </div>` : ''}
+
           ${!beforeStart && soonTasks.length ? `
           <div class="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 text-xs text-amber-900 flex flex-col gap-1">
             <div class="font-extrabold">⏰ Por vencer en menos de 30 min</div>
@@ -3104,7 +3229,15 @@
 
       // Revisa tareas vencidas cada minuto mientras la app esté abierta
       if (overdueInterval) clearInterval(overdueInterval);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js')
+          .then(reg => { swReg = reg; })
+          .catch(() => {});
+      }
+
+      checkUpcomingAlerts();
       overdueInterval = setInterval(() => {
+        checkUpcomingAlerts();
         if (checkOverdueTasks(true)) render();
       }, 60000);
 
