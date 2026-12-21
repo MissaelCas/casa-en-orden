@@ -575,110 +575,34 @@
     }
 
 // Frases específicas según la tarea real (si no está aquí, usa las genéricas)
-    const TASK_SASSY_SOON = {
-      'Trastes grandes': [
-        (name, min) => [`¡Oye, ${name}! 🍽️`, `Esas ollas no se van a lavar solas. Te quedan ${min} min antes de que Mamá saque la libreta.`],
-        (name, min) => [`Tarja en peligro, ${name} 👀`, `En ${min} min vencen los trastes grandes. ¿Le avanzas ahorita o te cobramos?`],
-        (name, min) => [`Oye ${name}, sin miedo al jabón 🧼`, `Quedan ${min} min para los trastes grandes. Entre más tardes, más feo se ven las ollas.`]
-      ],
-      'Arena de gatos': [
-        (name, min) => [`Miau, ${name} 🐱`, `Los gatos te miran feo... quedan ${min} min para limpiar el arenero. Y sin dejar la bolsa al lado.`],
-        (name, min) => [`Alerta olfativa, ${name} 👃`, `En ${min} min vence la arena de gatos. Saca la bolsa al bote antes de que se note.`],
-        (name, min) => [`Los michis exigen respeto, ${name} 🐾`, `Quedan ${min} min para la arena de gatos. No te hagas el loco con la pala.`]
-      ],
-      'Sala y comedor': [
-        (name, min) => [`¡Ejem, ${name}! 🧹`, `Sala y comedor te esperan. Quedan ${min} min para despejar la mesa y barrer abajo de las sillas.`],
-        (name, min) => [`Tic-tac, ${name} ⏳`, `En ${min} min vence sala y comedor. No te hagas el loco con lo que está regado.`],
-        (name, min) => [`Mesa despejada, ${name} 🪑`, `Quedan ${min} min para sala y comedor. Acomoda antes de que te caiga el cobro.`]
-      ],
-      'Barrer': [
-        (name, min) => [`¿Y la escoba, ${name}? 🧹`, `En ${min} min vence barrer. El polvo no se recoge solo.`],
-        (name, min) => [`Alerta de polvo, ${name} 👀`, `Quedan ${min} min para barrer. Dale una pasada antes de que te cueste.`]
-      ],
-      'Trapear': [
-        (name, min) => [`Hora del trapeador, ${name} 🪣`, `Quedan ${min} min para trapear. Exprime bien el trapeador y evita la deuda.`],
-        (name, min) => [`Piso en espera, ${name} 🧽`, `En ${min} min vence trapear. Que no se te pase la hora.`]
-      ],
-      'Baño diario': [
-        (name, min) => [`¡${name}! 🚽`, `En ${min} min vence el baño diario. Una lavada rápida ahorita te ahorra el cobro.`],
-        (name, min) => [`Baño diario, ${name} 🧼`, `Quedan ${min} min. Taza y lavamanos impecables antes de que se venza.`]
-      ],
-      'Baño semanal': [
-        (name, min) => [`Baño a fondo, ${name} ✨`, `Quedan ${min} min para el baño semanal. Regadera, taza y piso sin excusas.`],
-        (name, min) => [`Operación baño, ${name} 🚿`, `En ${min} min vence el baño semanal. No dejes manchas en el espejo ni en el cancel.`]
-      ],
-      'Lavar ropa': [
-        (name, min) => [`La ropa no se tiende sola, ${name} 🧺`, `En ${min} min vence lavar ropa. Tiéndela bien para que no agarre mal olor.`],
-        (name, min) => [`¡${name}, el cesto te llama! 👕`, `Quedan ${min} min para lavar ropa. Ponla ya antes de que se junte otra montaña.`]
-      ],
-      'Cochera': [
-        (name, min) => [`¡${name}! 🚗`, `Quedan ${min} min para la cochera. Hojas y tierra afuera antes del cierre.`],
-        (name, min) => [`Cochera en espera, ${name} 🧹`, `En ${min} min vence la cochera. Una barrida rápida y listo.`]
-      ],
-      'Patio 1': [
-        (name, min) => [`Patio 1 pendiente, ${name} 🌿`, `Te quedan ${min} min para barrer el patio 1.`],
-        (name, min) => [`¡Al patio 1, ${name}! 🍂`, `Las hojas no se van solas. Quedan ${min} min.`]
-      ],
-      'Patio 2': [
-        (name, min) => [`Patio 2 pendiente, ${name} 🌿`, `Te quedan ${min} min para barrer el patio 2.`],
-        (name, min) => [`¡Al patio 2, ${name}! 🍂`, `Las hojas no se van solas. Quedan ${min} min.`]
-      ],
-      'Patio 3': [
-        (name, min) => [`Patio 3 pendiente, ${name} 🌿`, `Te quedan ${min} min para barrer el patio 3.`],
-        (name, min) => [`¡Al patio 3, ${name}! 🍂`, `Las hojas no se van solas. Quedan ${min} min.`]
-      ]
+    // Cada quehacer tiene su propio recordatorio. Un poco de humor ayuda a acordarse.
+    const TASK_REMINDERS = {
+      'Trastes grandes': ['Las ollas todavía no aprendieron a lavarse solas.', 'La tarja quiere volver a ver el fondo.'],
+      'Arena de gatos': ['Los michis ya mandaron su solicitud de limpieza.', 'El arenero agradece una visita con la pala.'],
+      'Sala y comedor': ['La mesa pide un poquito de espacio para respirar.', 'Las sillas quieren dejar de ser perchero.'],
+      'Barrer': ['El polvo ya se está organizando en equipo.', 'La escoba está lista para su momento de gloria.'],
+      'Trapear': ['Al piso le toca su sesión de brillo.', 'El trapeador está esperando su turno.'],
+      'Baño diario': ['El lavamanos pide una pasadita de cariño.', 'Toca dejar el baño listo para la siguiente visita.'],
+      'Baño semanal': ['Hoy le toca al baño su limpieza a fondo.', 'La regadera y el cancel esperan su día de spa.'],
+      'Lavar ropa': ['El cesto ya está preparando otra montaña.', 'La ropa limpia del futuro te lo agradecerá.'],
+      'Cochera': ['La cochera también merece su barridita.', 'Las hojas se instalaron sin pagar renta.'],
+      'Patio 1': ['Las hojas del patio 1 ya hicieron campamento.', 'La escoba tiene cita en el patio 1.'],
+      'Patio 2': ['El patio 2 pide una barridita.', 'Las hojas del patio 2 se quieren quedar a vivir.'],
+      'Patio 3': ['La tierra del patio 3 anda buscando compañía.', 'El patio 3 está esperando a la escoba.']
     };
-
-    const TASK_SASSY_GRACE = {
-      'Trastes grandes': [
-        (name) => [`¡Ya te pasaste con los trastes, ${name}! 😬`, `Estás en tolerancia. Lava las ollas ya antes de que se te cobre la deuda.`],
-        (name) => [`Ollas en tiempo extra, ${name} 🚨`, `Si no lavas los trastes ahorita, ya sabes quién te va a cobrar.`]
-      ],
-      'Arena de gatos': [
-        (name) => [`Los gatos ya perdieron la paciencia, ${name} 😾`, `La arena de gatos entró en tolerancia. Hazla ahorita antes de que te cueste.`],
-        (name) => [`Emergencia michi, ${name} 🐾`, `Ya estás en tolerancia con el arenero. Dale rápido.`]
-      ],
-      'Sala y comedor': [
-        (name) => [`Sala y comedor en tiempo extra, ${name} 😬`, `Ya pasó tu hora. Dale rápido antes de que Mamá marque la deuda.`],
-        (name) => [`¿Y la mesa, ${name}? 👀`, `Entraste en tolerancia con sala y comedor. Todavía te salvas si te apuras.`]
-      ],
-      'Baño diario': [
-        (name) => [`Baño diario en tolerancia, ${name} ⏳`, `Todavía te salvas de la deuda si lo lavas ahorita.`],
-        (name) => [`¡Corre al baño, ${name}! 🚽`, `Ya se pasó la hora del baño diario. Estás en tolerancia.`]
-      ],
-      'Lavar ropa': [
-        (name) => [`La ropa ya se puso triste, ${name} 🧺`, `Entraste en tolerancia. Tiéndela ya antes de que te cueste.`]
-      ]
-    };
-    const SASSY_SOON = [
-      (name, task, min) => [`¡Ejem, ${name}! 🤨`, `"${task}" no se va a hacer sola... te quedan ${min} min. ¿Le avanzas o te cobro?`],
-      (name, task, min) => [`Tic-tac, ${name} ⏳`, `En ${min} min vence "${task}". Yo nomás te aviso antes de que Mamá saque la libreta.`],
-      (name, task, min) => [`¿Todo bien por allá, ${name}? 👀`, `"${task}" sigue esperando y quedan ${min} min. Tú decides si haces la tarea o pagas.`],
-      (name, task, min) => [`Recordatorio amigable (más o menos), ${name} 😏`, `Te quedan ${min} min para "${task}". Luego no digas que no te avisé.`],
-      (name, task, min) => [`Alerta de flojera, ${name} 🚨`, `En ${min} min se vence "${task}". ¿Ya empezaste o sigues en el cel?`]
-    ];
-
-    const SASSY_GRACE = [
-      (name, task) => [`¡Ya te pasaste, ${name}! 😬`, `Se acabó el tiempo para "${task}". Estás en tolerancia... todavía te salvas de la deuda.`],
-      (name, task) => [`A Mamá no le tiembla la mano 💸`, `"${task}" ya entró en tolerancia. Hazla ahorita antes de que te cueste.`],
-      (name, task) => [`Tiempo extra, ${name} ⏰`, `"${task}" ya venció su hora normal. Apúrate antes de que caiga el descuento.`],
-      (name, task) => [`Última llamada, ${name} 📢`, `"${task}" está en tolerancia. Si no la haces ya, ve despidiéndote de tu saldo.`]
-    ];
-
-    function pickSassy(list, ...args) {
-      const fn = list[Math.floor(Math.random() * list.length)];
-      return fn(...args);
-    }
 
     function getTaskAlertCopy(mode, name, taskTitle, diffMin = 0) {
       if (mode === 'soon') {
-        const specific = TASK_SASSY_SOON[taskTitle];
-        if (specific && specific.length) return pickSassy(specific, name, diffMin);
-        return pickSassy(SASSY_SOON, name, taskTitle, diffMin);
+        const jokes = TASK_REMINDERS[taskTitle];
+        const joke = jokes ? jokes[Math.floor(Math.random() * jokes.length)] : 'Te dejo el aviso con tiempo.';
+        return ['¡Oye, ' + name + '! ⏳', joke + ' Quedan ' + diffMin + ' min para ' + taskTitle + '.'];
       }
-      const specific = TASK_SASSY_GRACE[taskTitle];
-      if (specific && specific.length) return pickSassy(specific, name);
-      return pickSassy(SASSY_GRACE, name, taskTitle);
+      const lines = [
+        'Ya pasó la hora de ' + taskTitle + '. Aún estás en tolerancia.',
+        taskTitle + ' entró en tiempo extra. Todavía puedes enviarla a revisión.',
+        'La hora de ' + taskTitle + ' ya pasó. Revisa cuánto tiempo te queda en la app.'
+      ];
+      return ['Tiempo extra, ' + name + ' ⏰', lines[Math.floor(Math.random() * lines.length)]];
     }
 
     async function showPhoneNotification(title, body, taskId = null, type = 'extra') {
@@ -761,7 +685,7 @@
       const nowMins = now.getHours() * 60 + now.getMinutes();
       const myName = getPersonName(currentUserId);
 
-      // Aviso automático del nuevo día (una vez por día por usuario)
+      // Un resumen al día por persona evita llenar la bandeja.
       const dailyKey = `daily-${todayISO}-${currentUserId}`;
       if (!wasAlertSent(dailyKey)) {
         const myTodayTasks = appState.tasks.filter(
@@ -788,7 +712,7 @@
         const dueMins = parseTimeToMinutes(t.dueTime);
         const diff = dueMins - nowMins;
 
-        // Aviso 30 min antes (usando el nombre real de la tarea)
+        // Avisa con media hora de margen para que dé tiempo de empezar.
         if (diff > 0 && diff <= 30) {
           const key = `soon-${todayISO}-${currentUserId}-${t.id}`;
           if (!wasAlertSent(key)) {
@@ -798,7 +722,7 @@
             changed = true;
           }
         }
-        // Aviso al entrar en tolerancia (usando el nombre real de la tarea)
+        // La hora pasó, pero todavía queda el periodo de tolerancia.
         if (diff <= 0 && diff > -120) {
           const key = `grace-${todayISO}-${currentUserId}-${t.id}`;
           if (!wasAlertSent(key)) {
@@ -925,7 +849,7 @@
         if (rested.length) eligible = rested;
       }
 
-      // Elige al que lleva menos puntos de esfuerzo en la semana
+      // La carga semanal decide quién sigue. En empate se conserva el orden de la rotación.
       eligible.sort((a, b) => (loads[a] || 0) - (loads[b] || 0));
       const chosen = eligible[0];
       loads[chosen] = (loads[chosen] || 0) + weight;
@@ -976,7 +900,7 @@
         });
       };
 
-      // Trastes grandes (Mañana / Tarde / Noche)
+      // Las ollas tienen tres turnos: mañana, tarde y noche.
       DAYS.forEach((day, idx) => {
         const used = [];
         const offset = (idx + weekVariant) % CORE_SIX.length;
@@ -997,7 +921,7 @@
         add(day, 'Noche', '9:30 PM', 'Trastes grandes', nOwner);
       });
 
-      // Arena de gatos (2 veces al día)
+      // Los michis tienen servicio de arenero dos veces al día.
       DAYS.forEach((day, idx) => {
         const offset = (idx + weekVariant) % CAT_CARE.length;
         const catRot = [...CAT_CARE.slice(offset), ...CAT_CARE.slice(0, offset)];
@@ -1020,7 +944,7 @@
         add(day, slot, dueTime, 'Barrer', owner);
       });
 
-      // Sala y comedor (flexible por carga)
+      // Reparte sala y comedor según la carga de cada persona.
       DAYS.forEach((day, idx) => {
         const offset = (idx + weekVariant + 1) % CORE_SIX.length;
         const rot = [...CORE_SIX.slice(offset), ...CORE_SIX.slice(0, offset)];
@@ -1029,7 +953,7 @@
         add(day, slot, dueTime, 'Sala y comedor', owner);
       });
 
-      // Baño diario (flexible por carga entre los que lo usan)
+      // El baño diario se reparte entre quienes lo usan.
       DAYS.forEach((day, idx) => {
         const offset = (idx + weekVariant) % BATH_SHARED.length;
         const bRot = [...BATH_SHARED.slice(offset), ...BATH_SHARED.slice(0, offset)];
@@ -1050,12 +974,12 @@
         }
       });
 
-      // Juguetes Amisadai
+      // Los juguetes de Amisadai llevan supervisión de los adultos.
       DAYS.forEach(day => {
         add(day, 'Tarde', '7:00 PM', 'Juguetes', 'amisadai', { supervisors: ['beto', 'claudia'] });
       });
 
-      // Tareas semanales
+      // Estos quehaceres aparecen solo en los días indicados.
       add('Miércoles', 'Semanal', '6:00 PM', 'Trapear', 'beto');
       add('Sábado', 'Semanal', '6:00 PM', 'Trapear', 'joshua');
       ['Lunes', 'Jueves', 'Domingo'].forEach(day => {
@@ -1399,7 +1323,7 @@
       const nextStart = addDaysISO(start, weeksPassed * 7);
       const nextVariant = detectWeekVariant(nextStart);
 
-      // Conserva la semana anterior antes de sustituir su calendario.
+      // Guarda una copia antes de poner el calendario de la nueva semana.
       checkOverdueTasks(false);
       appState.weeklyHistory.unshift({
         startDate: start,
@@ -1414,7 +1338,7 @@
       const tasks = preview && preview.startDate === nextStart && Array.isArray(preview.tasks)
         ? preview.tasks
         : generateWeeklyTasks(nextVariant, schedules);
-      // Los identificadores incluyen la fecha para distinguir las cuatro rotaciones.
+      // La fecha distingue tareas aunque vuelva a tocar la misma semana del ciclo.
       const unresolved = appState.tasks
         .filter(t => ['review', 'swap_pending', 'open_pool'].includes(t.status))
         .map(t => ({ ...t, previousWeekStart: t.previousWeekStart || start }));
@@ -1648,7 +1572,7 @@
       });
       safeSave();
       render();
-      showToast('Notificaciones marcadas como leídas.');
+      showToast('¡Bandeja al día! Todos los avisos están marcados como leídos.');
     };
 
     window.markNotificationRead = (nid) => {
@@ -1696,7 +1620,7 @@
       appState.seenPreviewBy[currentUserId] = appState.nextWeekPreview ? appState.nextWeekPreview.startDate : true;
       safeSave();
       render();
-      showToast('Aviso marcado como visto.');
+      showToast('Listo, aviso visto.');
     };
 
     window.copyMyNextWeekList = () => {
@@ -1769,7 +1693,7 @@
       safeSave();
       modal = null;
       render();
-      showToast('Datos bancarios guardados.');
+      showToast('Datos guardados. Todo listo para tus transferencias.');
     };
 
     window.saveDepositAccount = (e) => {
@@ -1799,7 +1723,7 @@
         const btn = document.getElementById(btnId);
         if (btn) btn.disabled = false;
       } catch (err) {
-        showToast('No se pudo cargar el comprobante.', 'error');
+        showToast('El comprobante no cargó. Intenta elegir la imagen otra vez.', 'error');
       }
     };
 
@@ -1827,7 +1751,7 @@
       modal = null;
       safeSave();
       render();
-      showToast('Comprobante enviado. Pendiente de confirmación.');
+      showToast('Comprobante enviado. Falta que lo confirmen.');
     };
 
     // Admin aprueba o rechaza comprobante de deuda
@@ -1847,7 +1771,7 @@
       tr.status = 'rejected';
       safeSave();
       render();
-      showToast('Comprobante rechazado.', 'warning');
+      showToast('El comprobante no se aprobó. Revisa los datos antes de volver a enviarlo.', 'warning');
     };
 
     // Admin: pagar balance del sábado (requiere comprobante antes de "Ya transferí")
@@ -1922,7 +1846,7 @@
       } catch (err) {
         if (version !== photoSelectionVersion) return;
         resetTaskPhoto(taskId);
-        showToast('No se pudo cargar la foto.', 'error');
+        showToast('La foto no cargó. Prueba con otra imagen.', 'error');
       }
     };
 
@@ -1948,7 +1872,7 @@
       modal = null; tempPhoto = null; tempChecks = {};
       safeSave();
       render();
-      showToast('Foto enviada a revisión.');
+      showToast('¡Foto enviada! Ya está en la bandeja de revisión.');
     };
 
     // DESERCIÓN PROPORCIONAL EXACTA + AUTO-DESCUENTO DE BALANCE
@@ -2058,7 +1982,7 @@
       modal = null;
       safeSave();
       render();
-      showToast('Solicitud de cambio enviada.');
+      showToast('¡Solicitud enviada! Ahora toca esperar respuesta.');
     };
 
     window.respondSwap = (swapId, accept) => {
@@ -2075,12 +1999,12 @@
           ft.assigneeId = s.toUserId; ft.status = 'pending';
         }
         addNotification(s.fromUserId, 'swap', 'Cambio aceptado', `${getPersonName(s.toUserId)} aceptó tu solicitud de cambio.`);
-        showToast('Cambio aceptado.');
+        showToast('¡Cambio aceptado! Trato hecho.');
       } else {
         s.status = 'rejected';
         if (ft && ft.status === 'swap_pending') ft.status = 'pending';
         addNotification(s.fromUserId, 'swap', 'Cambio rechazado', `${getPersonName(s.toUserId)} rechazó tu solicitud de cambio.`);
-        showToast('Cambio rechazado.', 'info');
+        showToast('Cambio rechazado. Cada quien conserva su tarea.', 'info');
       }
       safeSave();
       render();
@@ -2142,7 +2066,7 @@
         addMovement(t.assigneeId, 'earning', amt, `Rescate aprobado: ${t.title} (de ${getPersonName(t.fromDeserterId)})`, t.fromDeserterId);
         showToast(`Aprobada. ${fmtMoney(amt)} sumados al balance de ${getPersonName(t.assigneeId)}.`);
       } else {
-        showToast('Foto aprobada.');
+        showToast('¡Foto aprobada! Un quehacer menos.');
       }
       addNotification(t.assigneeId, 'photo', 'Foto aprobada', `Se aprobó tu tarea "${t.title}".`, t.id);
       safeSave();
@@ -2164,7 +2088,7 @@
       modal = null;
       safeSave();
       render();
-      showToast('Foto rechazada y regresada a pendiente.', 'warning');
+      showToast('La foto necesita otra vuelta. La tarea volvió a pendientes.', 'warning');
     };
 
     window.adminSubmitCashPayment = (e, debtorId) => {
@@ -2221,7 +2145,7 @@
         lastRecalcMsg = 'Horario guardado para la próxima semana. La semana actual no se modificó.';
         safeSave();
         render();
-        showToast('Guardado para la próxima semana.', 'info');
+        showToast('Listo, el horario queda guardado para la próxima semana.', 'info');
         return;
       }
 
@@ -2238,7 +2162,7 @@
       lastRecalcMsg = `Se respetaron ${res.protectedCount} tareas ya hechas/pasadas y se redistribuyeron ${res.movedCount} pendientes.`;
       safeSave();
       render();
-      showToast('Horarios actualizados.');
+      showToast('¡Horarios al día! Ya puedes revisar las tareas.');
     };
 
     window.adminCleanupPhotos = () => {
@@ -2267,7 +2191,7 @@
       const title = document.getElementById('extra-title').value.trim();
       const assigneeId = document.getElementById('extra-assignee').value;
       const day = document.getElementById('extra-day').value;
-      const desc = document.getElementById('extra-desc').value.trim() || 'Tarea extra asignada.';
+      const desc = document.getElementById('extra-desc').value.trim() || '¡Tarea extra asignada! Ya aparece en el calendario.';
       if (!title) return;
       const isAmi = assigneeId === 'amisadai';
       appState.tasks.push({
@@ -2284,7 +2208,7 @@
       e.target.reset();
       safeSave();
       render();
-      showToast('Tarea extra asignada.');
+      showToast('¡Tarea extra asignada! Ya aparece en el calendario.');
     };
 
     window.adminChangePassword = (e, pid) => {
@@ -2422,7 +2346,7 @@
 
     function renderGroupedTasks(list, showOwner = false) {
       if (!list.length) {
-        return `<div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-sm text-slate-500">No hay quehaceres registrados para este filtro.</div>`;
+        return `<div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-sm text-slate-500">No hay quehaceres en este turno. ¡Un respiro!</div>`;
       }
       return ['Mañana', 'Tarde', 'Noche', 'Semanal'].map(slot => {
         const items = list.filter(t => t.slot === slot)
@@ -2481,7 +2405,7 @@
             <div>
               <div class="text-xs font-bold uppercase" style="color:${user.text};">${today} · Semana ${appState.weekVariant}</div>
               <h2 class="text-2xl font-extrabold text-slate-900 mt-0.5">Tus quehaceres de hoy</h2>
-              <p class="text-xs sm:text-sm text-slate-600 mt-0.5">Toca cualquier tarea para ver el checklist y subir tu foto.</p>
+              <p class="text-xs sm:text-sm text-slate-600 mt-0.5">Abre una tarea, marca los pasos y sube la foto del resultado.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2 shrink-0">
               <div class="bg-white/90 border border-slate-200 px-4 py-2 rounded-2xl text-center">
@@ -2521,7 +2445,7 @@
         ${!beforeStart && myWeekTasks.length ? `
           <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
             <div class="flex items-center justify-between text-xs font-bold text-slate-700">
-              <span>Tu avance · Hoy: ${myTodayDone}/${mine.length} · Semana: ${myWeekDone}/${myWeekTasks.length}</span>
+              <span>Tu progreso · Hoy: ${myTodayDone}/${mine.length} · Semana: ${myWeekDone}/${myWeekTasks.length}</span>
               <span class="text-teal-700">${pctWeek}%</span>
             </div>
             <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
@@ -2531,7 +2455,7 @@
             <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
               <div class="h-full bg-emerald-500 rounded-full" style="width:${pctToday}%"></div>
             </div>
-            ${nextTask ? `<button type="button" onclick="openTaskDetail('${nextTask.id}')" class="w-full text-left mt-2 rounded-xl bg-teal-50 border border-teal-200 px-3 py-2.5 text-xs font-bold text-teal-900">Siguiente pendiente · ${nextTask.title} · ${nextTask.dueTime}</button>` : ''}
+            ${nextTask ? `<button type="button" onclick="openTaskDetail('${nextTask.id}')" class="w-full text-left mt-2 rounded-xl bg-teal-50 border border-teal-200 px-3 py-2.5 text-xs font-bold text-teal-900">Siguiente tarea · ${nextTask.title} · ${nextTask.dueTime}</button>` : ''}
           </div>` : ''}
 
           ${user.id !== 'amisadai' ? `
@@ -2556,7 +2480,7 @@
 
             ${beforeStart ? `
             <div class="bg-teal-50 border border-teal-200 rounded-2xl p-4 text-sm text-teal-900">
-              <strong>Arrancamos mañana (${formatShortDate(appState.weekStartDate)}).</strong> Todo está en cero y aún no se vence ninguna tarea.
+              <strong>El calendario arranca el ${formatShortDate(appState.weekStartDate)}.</strong> Por ahora no hay tareas que vencer. Puedes echarle un vistazo a la próxima semana.
             </div>` : ''}
 
           ${showPreviewBanner ? `
@@ -2739,7 +2663,7 @@
           <div class="bg-amber-50 border border-amber-200 rounded-3xl p-5">
             <h2 class="text-xl font-extrabold text-amber-900">Quehaceres libres</h2>
             <p class="text-xs sm:text-sm text-amber-800 mt-1">
-              Si alguien desertó esta semana, aquí aparecen sus tareas pendientes. Si agarras una y aprueban tu foto, se suma a tu <strong>balance</strong>. Si no la alcanzas a hacer, no te genera deuda.
+              Aquí aparecen las tareas que quedaron libres esta semana. Si agarras una y aprueban tu foto, se suma a tu <strong>balance</strong>. Si no la alcanzas a hacer, no te genera deuda.
             </p>
           </div>
 
@@ -3192,13 +3116,13 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-xl font-extrabold text-slate-900">Notificaciones</h2>
-              <p class="text-xs text-slate-500">Avisos de horario, atrasos, balance, cambios y tareas sin reclamar.</p>
+              <p class="text-xs text-slate-500">Aquí llegan los horarios, cambios, balances y demás novedades de la casa.</p>
             </div>
             ${unread > 0 ? `<button onclick="markAllNotificationsRead()" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold">Marcar todo leído</button>` : ''}
           </div>
 
           ${list.length === 0
-            ? `<div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-sm text-slate-500">No tienes notificaciones todavía.</div>`
+            ? `<div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-sm text-slate-500">Tu bandeja está tranquila. Aquí aparecerán los próximos avisos.</div>`
             : `<div class="space-y-2.5">
                 ${list.map(n => {
                   const isRead = (n.readBy || []).includes(currentUserId);
@@ -3386,7 +3310,7 @@
 
               ${canSubmit ? `
                 <div class="space-y-2">
-                  <div class="flex justify-between gap-2 text-xs font-bold text-slate-700"><span>Marca cada punto antes de enviar</span><span id="detail-check-progress">${(t.checklist || []).filter((_, i) => !!tempChecks[i]).length}/${(t.checklist || []).length} marcados</span></div>
+                  <div class="flex justify-between gap-2 text-xs font-bold text-slate-700"><span>Marca los pasos que ya terminaste</span><span id="detail-check-progress">${(t.checklist || []).filter((_, i) => !!tempChecks[i]).length}/${(t.checklist || []).length} marcados</span></div>
                   ${(t.checklist || []).map((item, idx) => `
                     <label class="flex items-start gap-2 text-xs text-slate-700 bg-slate-50 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
                       <input type="checkbox" ${tempChecks[idx] ? 'checked' : ''} onchange="toggleCheck('${t.id}', ${idx}, this.checked)" class="mt-0.5 w-4 h-4 rounded" />
@@ -3398,7 +3322,7 @@
                   <img id="detail-photo-preview" alt="Vista previa de la foto" ${tempPhoto ? `src="${tempPhoto}"` : ''} class="${tempPhoto ? '' : 'hidden'} w-full max-h-52 object-contain rounded-xl mx-auto" />
                   <div id="detail-photo-placeholder" class="${tempPhoto ? 'hidden' : ''}">
                     <div class="text-2xl">📸</div>
-                    <div class="text-xs font-bold text-slate-700">Agrega una foto del resultado</div>
+                    <div class="text-xs font-bold text-slate-700">Una foto del resultado y listo</div>
                   </div>
                   <div class="grid grid-cols-2 gap-2">
                     <label class="relative cursor-pointer rounded-xl bg-teal-700 text-white px-3 py-2.5 text-xs font-bold focus-within:ring-2 focus-within:ring-teal-400">
