@@ -651,7 +651,9 @@
     };
 
     window.testPhoneAlert = async () => {
-      await showPhoneNotification('Prueba · Casa en Orden', 'Así sonarán tus avisos de quehaceres pendientes.');
+      addNotification(currentUserId, 'extra', 'Prueba · Casa en Orden', 'Así sonarán tus avisos de quehaceres pendientes.');
+      safeSave();
+      render();
       showToast('Alerta de prueba enviada.');
     };
 
@@ -672,7 +674,8 @@
           const key = `soon-${todayISO}-${t.id}`;
           if (!wasAlertSent(key)) {
             markAlertSent(key);
-            showPhoneNotification(`Por vencer: ${t.title}`, `Te quedan ${diff} min (${t.dueTime}).`);
+            addNotification(currentUserId, 'overdue', `Por vencer: ${t.title}`, `Te quedan ${diff} min (${t.dueTime}).`, t.id);
+            safeSave();
           }
         }
         // Aviso al entrar en tolerancia
@@ -680,7 +683,8 @@
           const key = `grace-${todayISO}-${t.id}`;
           if (!wasAlertSent(key)) {
             markAlertSent(key);
-            showPhoneNotification(`En tolerancia: ${t.title}`, `Ya pasó las ${t.dueTime}. Hazla pronto para evitar deuda.`);
+            addNotification(currentUserId, 'overdue', `En tolerancia: ${t.title}`, `Ya pasó las ${t.dueTime}. Hazla pronto para evitar deuda.`, t.id);
+            safeSave();
           }
         }
       });
@@ -700,7 +704,7 @@
         readBy: []
       });
       if (userId === 'all' || userId === currentUserId) {
-        showPhoneNotification(title, message);
+        showPhoneNotification(title, message, taskId);
       }
       if (appState.notifications.length > 150) {
         appState.notifications = appState.notifications.slice(0, 150);
