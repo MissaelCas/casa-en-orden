@@ -575,8 +575,60 @@
       } catch (e) {}
     }
 
+    // Frases específicas según la tarea real (si no está aquí, usa las genéricas)
+    const TASK_SASSY_SOON = {
+      'Trastes grandes': [
+        (name, min) => [`¡Oye, ${name}! 🍽️`, `Esas ollas no se van a lavar solas. Te quedan ${min} min antes de que Mamá saque la libreta.`],
+        (name, min) => [`Tarja en peligro, ${name} 👀`, `En ${min} min vencen los trastes grandes. ¿Le avanzas ahorita o te cobramos?`]
+      ],
+      'Arena de gatos': [
+        (name, min) => [`Miau, ${name} 🐱`, `Los gatos te miran feo... quedan ${min} min para limpiar el arenero. Y sin dejar la bolsa al lado.`],
+        (name, min) => [`Alerta olfativa, ${name} 👃`, `En ${min} min vence la arena de gatos. Saca la bolsa al bote antes de que se note.`]
+      ],
+      'Sala y comedor': [
+        (name, min) => [`¡Ejem, ${name}! 🧹`, `Sala y comedor te esperan. Quedan ${min} min para despejar la mesa y barrer abajo de las sillas.`],
+        (name, min) => [`Tic-tac, ${name} ⏳`, `En ${min} min vence sala y comedor. No te hagas el loco con lo que está regado.`]
+      ],
+      'Barrer': [
+        (name, min) => [`¿Y la escoba, ${name}? 🧹`, `En ${min} min vence barrer. El polvo no se recoge solo.`]
+      ],
+      'Trapear': [
+        (name, min) => [`Hora del trapeador, ${name} 🪣`, `Quedan ${min} min para trapear. Exprime bien el trapeador y evita la deuda.`]
+      ],
+      'Baño diario': [
+        (name, min) => [`¡${name}! 🚽`, `En ${min} min vence el baño diario. Una lavada rápida ahorita te ahorra el cobro.`]
+      ],
+      'Baño semanal': [
+        (name, min) => [`Baño a fondo, ${name} ✨`, `Quedan ${min} min para el baño semanal. Regadera, taza y piso sin excusas.`]
+      ],
+      'Lavar ropa': [
+        (name, min) => [`La ropa no se tiende sola, ${name} 🧺`, `En ${min} min vence lavar ropa. Tiéndela bien para que no agarre mal olor.`]
+      ],
+      'Cochera': [
+        (name, min) => [`¡${name}! 🚗`, `Quedan ${min} min para la cochera. Hojas y tierra afuera antes del cierre.`]
+      ],
+      'Patio 1': [(name, min) => [`Patio 1 pendiente, ${name} 🌿`, `Te quedan ${min} min para barrer el patio 1.`]],
+      'Patio 2': [(name, min) => [`Patio 2 pendiente, ${name} 🌿`, `Te quedan ${min} min para barrer el patio 2.`]],
+      'Patio 3': [(name, min) => [`Patio 3 pendiente, ${name} 🌿`, `Te quedan ${min} min para barrer el patio 3.`]]
+    };
+
+    const TASK_SASSY_GRACE = {
+      'Trastes grandes': [
+        (name) => [`¡Ya te pasaste con los trastes, ${name}! 😬`, `Estás en tolerancia. Lava las ollas ya antes de que se te cobre la deuda.`]
+      ],
+      'Arena de gatos': [
+        (name) => [`Los gatos ya perdieron la paciencia, ${name} 😾`, `La arena de gatos entró en tolerancia. Hazla ahorita antes de que te cueste.`]
+      ],
+      'Sala y comedor': [
+        (name) => [`Sala y comedor en tiempo extra, ${name} 😬`, `Ya pasó tu hora. Dale rápido antes de que Mamá marque la deuda.`]
+      ],
+      'Baño diario': [
+        (name) => [`Baño diario en tolerancia, ${name} ⏳`, `Todavía te salvas de la deuda si lo lavas ahorita.`]
+      ]
+    };
+
     const SASSY_SOON = [
-      (name, task, min) => [`¡Ejem, ${name}! 🤨`, `${task} no se va a hacer sola... te quedan ${min} min. ¿Le avanzas o te cobro?`],
+      (name, task, min) => [`¡Ejem, ${name}! 🤨`, `"${task}" no se va a hacer sola... te quedan ${min} min. ¿Le avanzas o te cobro?`],
       (name, task, min) => [`Tic-tac, ${name} ⏳`, `En ${min} min vence "${task}". Yo nomás te aviso antes de que Mamá saque la libreta.`],
       (name, task, min) => [`¿Todo bien por allá, ${name}? 👀`, `"${task}" sigue esperando y quedan ${min} min. Tú decides si haces la tarea o pagas.`]
     ];
@@ -591,9 +643,19 @@
       return fn(...args);
     }
 
+    function getTaskAlertCopy(mode, name, taskTitle, diffMin = 0) {
+      if (mode === 'soon') {
+        const specific = TASK_SASSY_SOON[taskTitle];
+        if (specific && specific.length) return pickSassy(specific, name, diffMin);
+        return pickSassy(SASSY_SOON, name, taskTitle, diffMin);
+      }
+      const specific = TASK_SASSY_GRACE[taskTitle];
+      if (specific && specific.length) return pickSassy(specific, name);
+      return pickSassy(SASSY_GRACE, name, taskTitle);
+    }
+
     async function showPhoneNotification(title, body, taskId = null) {
       playAlertSound();
-      // Vibración tipo WhatsApp (más insistente)
       if (navigator.vibrate) {
         try { navigator.vibrate([300, 120, 300, 120, 500]); } catch (e) {}
       }
@@ -605,7 +667,7 @@
         requireInteraction: true,
         renotify: true,
         tag: taskId ? `task-${taskId}` : 'casa-en-orden-alerta',
-        data: { taskId, url: new URL('./', window.location.href).href },
+        data: { taskId, url: new URL('./', window.location.href).href }
       };
 
       try {
@@ -637,7 +699,7 @@
           await window.__registerPushToken(VAPID_KEY, currentUserId);
           showToast('Alertas en segundo plano activadas.');
         }
-        await showPhoneNotification('Casa en Orden', '¡Listo! Ya te avisará aunque tengas la app cerrada.');
+        await showPhoneNotification('Casa en Orden', '¡Listo! Ya te avisará con tus tareas reales aunque tengas la app cerrada.');
       } catch (err) {
         console.error('FCM error:', err);
         showToast('No se pudo registrar el token push.', 'warning');
@@ -647,11 +709,8 @@
 
     window.activateWelcomePermissions = async () => {
       modal = null;
-
-      // 1. Pide permiso de notificaciones y guarda el token de Firebase
       await window.requestNotificationPermission();
 
-      // 2. Pide permiso de cámara y la apaga de inmediato (solo para dejar el permiso guardado)
       if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
@@ -660,18 +719,28 @@
           console.warn('Permiso de cámara omitido o no disponible:', err);
         }
       }
-
       render();
     };
 
+    // Ahora el botón "Probar sonido" toma TU primera tarea pendiente real de hoy (si tienes)
     window.testPhoneAlert = async () => {
       const name = getPersonName(currentUserId);
-      addNotification(
-        currentUserId,
-        'extra',
-        `¡Ejem, ${name}! 🤨`,
-        'Los trastes no se van a lavar solos... y a Mamá no le tiembla la mano con las deudas. ¿Le avanzas o te cobro?'
+      const today = getTodayName();
+      const realTask = appState.tasks.find(t =>
+        t.assigneeId === currentUserId &&
+        t.day === today &&
+        t.status === 'pending'
       );
+
+      let title, msg;
+      if (realTask) {
+        [title, msg] = getTaskAlertCopy('soon', name, realTask.title, 15);
+      } else {
+        title = `¡Todo al día, ${name}! ✅`;
+        msg = 'Así se verán y sonarán tus avisos cuando tengas una tarea real por vencer.';
+      }
+
+      addNotification(currentUserId, 'extra', title, msg, realTask ? realTask.id : null);
       safeSave();
       render();
       showToast('Alerta de prueba enviada.');
@@ -690,22 +759,22 @@
         const dueMins = parseTimeToMinutes(t.dueTime);
         const diff = dueMins - nowMins;
 
-        // Aviso 30 min antes
+        // Aviso 30 min antes (usando el nombre real de la tarea)
         if (diff > 0 && diff <= 30) {
           const key = `soon-${todayISO}-${t.id}`;
           if (!wasAlertSent(key)) {
             markAlertSent(key);
-            const [title, msg] = pickSassy(SASSY_SOON, myName, t.title, diff);
+            const [title, msg] = getTaskAlertCopy('soon', myName, t.title, diff);
             addNotification(currentUserId, 'overdue', title, msg, t.id);
             safeSave();
           }
         }
-        // Aviso al entrar en tolerancia
+        // Aviso al entrar en tolerancia (usando el nombre real de la tarea)
         if (diff <= 0 && diff > -120) {
           const key = `grace-${todayISO}-${t.id}`;
           if (!wasAlertSent(key)) {
             markAlertSent(key);
-            const [title, msg] = pickSassy(SASSY_GRACE, myName, t.title);
+            const [title, msg] = getTaskAlertCopy('grace', myName, t.title);
             addNotification(currentUserId, 'overdue', title, msg, t.id);
             safeSave();
           }
