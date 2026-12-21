@@ -575,18 +575,29 @@
       } catch (e) {}
     }
 
-    async function showPhoneNotification(title, body) {
+    async function showPhoneNotification(title, body, taskId = null) {
       playAlertSound();
+      // Vibración tipo WhatsApp (más insistente)
       if (navigator.vibrate) {
-        try { navigator.vibrate([200, 100, 200]); } catch (e) {}
+        try { navigator.vibrate([300, 120, 300, 120, 500]); } catch (e) {}
       }
       if (!('Notification' in window) || Notification.permission !== 'granted') return;
+
       const options = {
         body,
-        vibrate: [200, 100, 200],
-        renotify: true,
-        tag: 'casa-en-orden-' + title.slice(0, 20)
+        icon: './icon-192.png',       // Ícono verde de Casa en Orden
+        badge: './icon-192.png',      // Ícono pequeño en la barra superior
+        vibrate: [300, 120, 300, 120, 500],
+        requireInteraction: true,     // No se quita sola hasta que la toquen
+        renotify: true,               // Vuelve a sonar/vibrar aunque ya haya una similar
+        tag: taskId ? `task-${taskId}` : 'casa-en-orden-alerta',
+        data: { taskId, url: './' },
+        actions: [
+          { action: 'open', title: '👀 Ver tarea' },
+          { action: 'snooze', title: '⏰ Luego' }
+        ]
       };
+
       try {
         if (swReg && swReg.showNotification) {
           await swReg.showNotification(title, options);
