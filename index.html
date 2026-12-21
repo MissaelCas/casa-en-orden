@@ -373,14 +373,12 @@
       return d === 0 ? 'Domingo' : DAYS[d - 1];
     }
     function detectWeekVariant(startDateISO = DEFAULT_START_DATE) {
-      const todayISO = toLocalISODate();
-      if (todayISO <= startDateISO) return 1;
-      const [sy, sm, sd] = startDateISO.split('-').map(Number);
-      const [ty, tm, td] = todayISO.split('-').map(Number);
-      const startDt = new Date(sy, sm - 1, sd);
-      const todayDt = new Date(ty, tm - 1, td);
-      const diffDays = Math.floor((todayDt - startDt) / 86400000);
-      return (Math.floor(diffDays / 7) % 4) + 1;
+      const dayNumber = iso => {
+        const [y, m, d] = iso.split('-').map(Number);
+        return Date.UTC(y, m - 1, d) / 86400000;
+      };
+      const weeks = Math.floor((dayNumber(startDateISO) - dayNumber(DEFAULT_START_DATE)) / 7);
+      return ((weeks % 4) + 4) % 4 + 1;
     }
     function wholeAmount(val) {
       const n = Number(val) || 0;
@@ -456,8 +454,8 @@
       return toLocalISODate(dt);
     }
 
-    function getTaskDateISO(taskDay) {
-      const startISO = (appState && appState.weekStartDate) || DEFAULT_START_DATE;
+    function getTaskDateISO(taskDay, previousWeekStart = null) {
+      const startISO = previousWeekStart || (appState && appState.weekStartDate) || DEFAULT_START_DATE;
       const idx = DAYS.indexOf(taskDay);
       if (idx === -1) return startISO;
       return addDaysISO(startISO, idx);
@@ -483,7 +481,7 @@
       const startISO = (appState && appState.weekStartDate) || DEFAULT_START_DATE;
       if (todayISO < startISO) return false;
 
-      const taskISO = getTaskDateISO(t.day);
+      const taskISO = getTaskDateISO(t.day, t.previousWeekStart);
       if (taskISO !== todayISO) return false;
 
       const now = new Date();
@@ -506,7 +504,7 @@
       // Antes de la fecha de inicio NO se vence nada
       if (todayISO < startISO) return false;
 
-      const taskISO = getTaskDateISO(t.day);
+      const taskISO = getTaskDateISO(t.day, t.previousWeekStart);
       if (taskISO < todayISO) return true;
       if (taskISO > todayISO) return false;
 
@@ -757,6 +755,7 @@
       if (!appState || !currentUserId || isBeforeWeekStart()) return;
       const today = getTodayName();
       const todayISO = toLocalISODate();
+      if (isBeforeWeekStart()) return;
       const now = new Date();
       const nowMins = now.getHours() * 60 + now.getMinutes();
       const myName = getPersonName(currentUserId);
@@ -1383,6 +1382,52 @@
       return false;
     }
 
+    function advanceScheduleIfNeeded() {
+      if (!appState) return false;
+      const start = appState.weekStartDate || DEFAULT_START_DATE;
+      const today = toLocalISODate();
+      if (today < addDaysISO(start, 7)) return false;
+
+      const dayNumber = iso => {
+        const [y, m, d] = iso.split('-').map(Number);
+        return Date.UTC(y, m - 1, d) / 86400000;
+      };
+      const weeksPassed = Math.floor((dayNumber(today) - dayNumber(start)) / 7);
+      const nextStart = addDaysISO(start, weeksPassed * 7);
+      const nextVariant = detectWeekVariant(nextStart);
+
+      // Conserva la semana anterior antes de sustituir su calendario.
+      checkOverdueTasks(false);
+      appState.weeklyHistory.unshift({
+        startDate: start,
+        weekVariant: appState.weekVariant,
+        tasks: JSON.parse(JSON.stringify(appState.tasks)),
+        deserters: [...appState.deserters],
+        swaps: [...appState.swaps]
+      });
+
+      const schedules = appState.nextWeekSchedules || appState.schedules;
+      const preview = appState.nextWeekPreview;
+      const tasks = preview && preview.startDate === nextStart && Array.isArray(preview.tasks)
+        ? preview.tasks
+        : generateWeeklyTasks(nextVariant, schedules);
+      // Los identificadores incluyen la fecha para distinguir las cuatro rotaciones.
+      const unresolved = appState.tasks
+        .filter(t => ['review', 'swap_pending', 'open_pool'].includes(t.status))
+        .map(t => ({ ...t, previousWeekStart: t.previousWeekStart || start }));
+      appState.tasks = [...tasks.map((task, i) => ({ ...task, id: `t-${nextStart}-${i + 1}` })), ...unresolved];
+      appState.weekStartDate = nextStart;
+      appState.weekVariant = nextVariant;
+      appState.schedules = schedules;
+      appState.nextWeekSchedules = null;
+      appState.nextWeekPreview = null;
+      appState.seenPreviewBy = {};
+      appState.deserters = [];
+      addNotification('all', 'schedule', `Horario Semana ${nextVariant}`, `Ya están activos los quehaceres del ${formatShortDate(nextStart)}.`);
+      safeSave();
+      return true;
+    }
+
     let remoteHydrated = false;
 
     function initAppState() {
@@ -1400,6 +1445,7 @@
           appState.nextWeekPreview.weekVariant = expectedWeek;
         }
       }
+      advanceScheduleIfNeeded();
       ensureSaturdayNextWeekPreview();
       try {
         const savedUid = localStorage.getItem(SESSION_KEY);
@@ -2141,6 +2187,11 @@
 
       if (mode === 'next-week') {
         appState.nextWeekSchedules = newSchedules;
+        if (appState.nextWeekPreview && appState.nextWeekPreview.startDate === addDaysISO(appState.weekStartDate, 7)) {
+          appState.nextWeekPreview.tasks = generateWeeklyTasks(appState.nextWeekPreview.weekVariant, newSchedules);
+          appState.nextWeekPreview.publishedAt = nowStamp();
+          appState.seenPreviewBy = {};
+        }
         lastRecalcMsg = 'Horario guardado para la próxima semana. La semana actual no se modificó.';
         safeSave();
         render();
@@ -2366,11 +2417,11 @@
       // Antes de la fecha de inicio NO se muestran tareas del día. Ya iniciada, se ocultan vencidas/perdidas.
       const mine = beforeStart
         ? []
-        : appState.tasks.filter(t => t.assigneeId === user.id && t.day === today && t.status !== 'overdue' && t.status !== 'failed_pool');
+        : appState.tasks.filter(t => !t.previousWeekStart && t.assigneeId === user.id && t.day === today && t.status !== 'overdue' && t.status !== 'failed_pool');
       const isParent = user.id === 'beto' || user.id === 'claudia';
       const ami = (beforeStart || !isParent)
         ? []
-        : appState.tasks.filter(t => t.assigneeId === 'amisadai' && (t.day === today || t.isExtra) && t.status !== 'overdue' && t.status !== 'failed_pool');
+        : appState.tasks.filter(t => !t.previousWeekStart && t.assigneeId === 'amisadai' && (t.day === today || t.isExtra) && t.status !== 'overdue' && t.status !== 'failed_pool');
       const myBalance = getBalance(user.id);
       const myDebt = getPersonDebtUnpaid(user.id);
       const myBank = appState.bankAccounts[user.id];
@@ -2529,7 +2580,7 @@
 
     function renderDiaria() {
       const selectedDay = dailyFilterDay || getTodayName();
-      const dayTasks = appState.tasks.filter(t => t.day === selectedDay);
+      const dayTasks = appState.tasks.filter(t => !t.previousWeekStart && t.day === selectedDay);
 
       return `
         <div class="space-y-5 animate-pop">
@@ -3492,9 +3543,21 @@
       }
 
       checkUpcomingAlerts();
+      let lastDisplayDate = toLocalISODate();
+      let lastDisplayDay = getTodayName();
       overdueInterval = setInterval(() => {
+        const today = toLocalISODate();
+        const dayChanged = today !== lastDisplayDate;
+        if (dayChanged) {
+          if (dailyFilterDay === lastDisplayDay || dailyFilterDay === null) dailyFilterDay = getTodayName();
+          lastDisplayDate = today;
+          lastDisplayDay = getTodayName();
+        }
+        const advanced = advanceScheduleIfNeeded();
+        const previewUpdated = ensureSaturdayNextWeekPreview();
+        if (previewUpdated) safeSave();
         checkUpcomingAlerts();
-        if (checkOverdueTasks(true)) render();
+        if (checkOverdueTasks(true) || advanced || previewUpdated || dayChanged) render();
       }, 60000);
 
       setTimeout(() => {
