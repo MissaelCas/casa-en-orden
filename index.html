@@ -357,6 +357,10 @@
     let tempPhoto = null;
     let photoSelectionVersion = 0;
     let profileDraft = null;
+    let syncStatus = 'connecting';
+    let localChangesBeforeSync = false;
+    let localCopyRequested = false;
+    try { localChangesBeforeSync = localStorage.getItem(STORAGE_KEY + '_pending') === '1'; } catch (e) {}
     let tempChecks = {};
     let lastRecalcMsg = '';
     let weeklyOnlyMine = false;
@@ -533,8 +537,12 @@
       if (!st.boardGame || !st.boardGame.players || !Array.isArray(st.boardGame.credited)) {
         st.boardGame = createBoardGame();
       }
+      if (Array.isArray(st.boardGame.recent)) {
+        st.boardGame.recent = st.boardGame.recent.map((m, i) => m.id ? m : { ...m, id: 'legacy-move-' + i + '-' + m.userId + '-' + m.round });
+      }
       if (!st.profileLooks) st.profileLooks = {};
       if (!st.adminAdjustments) st.adminAdjustments = [];
+      if (!st.alertedEvents) st.alertedEvents = {};
       if (!st.pendingTransfers) st.pendingTransfers = [];
       if (!st.nextWeekPreview) st.nextWeekPreview = null;
       if (!st.seenPreviewBy) st.seenPreviewBy = {};
@@ -543,17 +551,20 @@
     }
 
     let swReg = null;
-    const ALERT_CACHE_KEY = 'casa_en_orden_alerted_keys';
-    let alertedKeys = {};
-    try { alertedKeys = JSON.parse(localStorage.getItem(ALERT_CACHE_KEY) || '{}'); } catch (e) {}
-
     function markAlertSent(key) {
-      alertedKeys[key] = Date.now();
-      try { localStorage.setItem(ALERT_CACHE_KEY, JSON.stringify(alertedKeys)); } catch (e) {}
+      if (appState) {
+        if (!appState.alertedEvents) appState.alertedEvents = {};
+        appState.alertedEvents[key] = true;
+        const cutoff = addDaysISO(toLocalISODate(), -14);
+        Object.keys(appState.alertedEvents).forEach(k => {
+          const date = k.match(/^(?:daily|soon|grace)-(\d{4}-\d{2}-\d{2})-/)?.[1];
+          if (date && date < cutoff) delete appState.alertedEvents[k];
+        });
+      }
     }
 
     function wasAlertSent(key) {
-      return !!alertedKeys[key];
+      return !!appState?.alertedEvents?.[key];
     }
 
     // Sonido doble tipo campana (no requiere archivos MP3 externos)
@@ -683,7 +694,7 @@
     };
 
     function checkUpcomingAlerts() {
-      if (!appState || !currentUserId || isBeforeWeekStart()) return;
+      if (!remoteHydrated || ['conflict', 'error'].includes(syncStatus) || !appState || !currentUserId || isBeforeWeekStart()) return;
       const today = getTodayName();
       const todayISO = toLocalISODate();
       let changed = false;
@@ -707,7 +718,8 @@
             currentUserId,
             'schedule',
             `Tus quehaceres de hoy (${today})`,
-            `Hoy tienes ${myTodayTasks.length} tarea(s): ${listTxt}.`
+            `Hoy tienes ${myTodayTasks.length} tarea(s): ${listTxt}.`,
+            null, dailyKey
           );
           changed = true;
         }
@@ -724,7 +736,7 @@
           if (!wasAlertSent(key)) {
             markAlertSent(key);
             const [title, msg] = getTaskAlertCopy('soon', myName, t.title, diff);
-            addNotification(currentUserId, 'overdue', title, msg, t.id);
+            addNotification(currentUserId, 'overdue', title, msg, t.id, key);
             changed = true;
           }
         }
@@ -734,7 +746,7 @@
           if (!wasAlertSent(key)) {
             markAlertSent(key);
             const [title, msg] = getTaskAlertCopy('grace', myName, t.title);
-            addNotification(currentUserId, 'overdue', title, msg, t.id);
+            addNotification(currentUserId, 'overdue', title, msg, t.id, key);
             changed = true;
           }
         }
@@ -743,11 +755,13 @@
       return changed;
     }
 
-    function addNotification(userId, type, title, message, taskId = null) {
+    function addNotification(userId, type, title, message, taskId = null, eventKey = null) {
       if (!appState) return;
       if (!appState.notifications) appState.notifications = [];
+      const id = eventKey ? 'alert-' + eventKey : 'nt-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+      if (appState.notifications.some(n => n.id === id)) return;
       appState.notifications.unshift({
-        id: 'nt-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+        id,
         userId, // 'all' o id del integrante
         type,   // 'schedule' | 'overdue' | 'balance' | 'swap' | 'pool' | 'photo' | 'extra'
         title,
@@ -773,13 +787,66 @@
       return getMyNotifications(uid).filter(n => !(n.readBy || []).includes(uid)).length;
     }
 
+    // Combina cambios independientes. Si dos dispositivos cambian el mismo dato,
+    // dejamos que se revise el conflicto en vez de inventar cuál debe ganar.
+    function mergeSharedState(base, local, remote, path = '') {
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      if (same(local, base)) return remote;
+      if (same(remote, base)) return local;
+      const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+      if (plain(local) && plain(remote) && (plain(base) || base === undefined)) {
+        const result = {};
+        for (const key of new Set([...Object.keys(base || {}), ...Object.keys(remote), ...Object.keys(local)])) {
+          const value = mergeSharedState(base?.[key], local[key], remote[key], path + '.' + key);
+          if (value !== undefined) result[key] = value;
+        }
+        return result;
+      }
+      if (Array.isArray(base) && Array.isArray(local) && Array.isArray(remote)) {
+        const all = [...base, ...local, ...remote];
+        if (all.length && all.every(x => plain(x) && typeof x.id === 'string')) {
+          const maps = [base, local, remote].map(list => new Map(list.map(x => [x.id, x])));
+          const ids = new Set([...remote.map(x => x.id), ...local.map(x => x.id), ...base.map(x => x.id)]);
+          return [...ids].map(id => {
+            const [before, ours, theirs] = maps.map(map => map.get(id));
+            if (path.endsWith('.notifications') && before === undefined && ours && theirs && id.startsWith('alert-')) {
+              return { ...theirs, readBy: [...new Set([...(theirs.readBy || []), ...(ours.readBy || [])])] };
+            }
+            if (/\.(tasks|obligations|pendingTransfers|swaps)$/.test(path) &&
+                !same(ours, before) && !same(theirs, before)) {
+              throw new Error('Conflicto en ' + path);
+            }
+            return mergeSharedState(before, ours, theirs, path + '[' + id + ']');
+          }).filter(x => x !== undefined);
+        }
+        if (all.every(x => x === null || typeof x !== 'object') &&
+            base.every(x => local.includes(x) && remote.includes(x))) {
+          return [...new Set([...remote, ...local])];
+        }
+      }
+      if (same(local, remote) && typeof local !== 'number') return local;
+      throw new Error('Conflicto en ' + path);
+    }
+
+    window.__setSyncStatus = status => {
+      syncStatus = status;
+      const el = document.getElementById('sync-indicator');
+      if (el) {
+        el.textContent = ({ connecting: 'Conectando', synced: 'Al día', saving: 'Guardando', offline: 'Sin conexión', conflict: 'Revisar cambios', error: 'Guardado pendiente' })[status] || 'Sin estado';
+        el.className = 'rounded-xl px-2.5 py-1.5 text-[11px] font-bold ' + (status === 'synced' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900');
+      }
+      if (modal?.type === 'sync-details') render();
+    };
+
     function safeSave() {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+        localStorage.setItem(STORAGE_KEY + '_pending', '1');
       } catch (e) {
         // Respaldo silencioso en memoria
       }
       // Solo sincroniza con Firebase cuando ya se confirmó la lectura inicial desde la nube
+      if (!remoteHydrated) localChangesBeforeSync = true;
       if (remoteHydrated && window.__casaFirestoreSync) {
         try { window.__casaFirestoreSync(appState); } catch (e) {}
       }
@@ -1129,6 +1196,7 @@
         taskTitle,
         taskId,
         weekVariant: appState.weekVariant,
+        createdAtISO: new Date().toISOString(),
         createdAt: nowStamp()
       };
       appState.obligations.unshift(obl);
@@ -1158,6 +1226,7 @@
       if (payAmt <= 0 || !pending.length) return [];
 
       let leftToDistribute = payAmt;
+      let remainingTotal = pending.reduce((sum, o) => sum + obligationRemaining(o), 0);
       const distributed = [];
 
       pending.forEach((o, idx) => {
@@ -1166,7 +1235,8 @@
         const isLast = idx === pending.length - 1;
         const share = isLast
           ? Math.min(wholeAmount(rem), leftToDistribute)
-          : Math.min(wholeAmount(rem), Math.max(1, Math.floor(payAmt * (rem / totalDebt))));
+          : Math.min(wholeAmount(rem), leftToDistribute, Math.floor(leftToDistribute * rem / remainingTotal));
+        remainingTotal -= rem;
 
         if (share <= 0) return;
         o.paid = Number(o.paid) + share;
@@ -1191,7 +1261,7 @@
      * y aplica el cobro proporcional o lo pasa a Mamá si era tarea libre.
      */
     function checkOverdueTasks(notify = false) {
-      if (!appState || !Array.isArray(appState.tasks)) return 0;
+      if (!remoteHydrated || ['conflict', 'error'].includes(syncStatus) || !appState || !Array.isArray(appState.tasks)) return 0;
       let changed = 0;
 
       appState.tasks.forEach(t => {
@@ -1281,7 +1351,7 @@
     }
 
     function ensureSaturdayNextWeekPreview() {
-      if (!appState) return false;
+      if (!remoteHydrated || ['conflict', 'error'].includes(syncStatus) || !appState) return false;
       const todayISO = toLocalISODate();
       const startISO = appState.weekStartDate || DEFAULT_START_DATE;
 
@@ -1321,7 +1391,7 @@
     }
 
     function advanceScheduleIfNeeded() {
-      if (!appState) return false;
+      if (!remoteHydrated || ['conflict', 'error'].includes(syncStatus) || !appState) return false;
       const start = appState.weekStartDate || DEFAULT_START_DATE;
       const today = toLocalISODate();
       if (today < addDaysISO(start, 7)) return false;
@@ -1444,6 +1514,7 @@
         failed_pool:  'bg-orange-100 text-orange-800|Pasó a Mamá',
         open_pool:    'bg-amber-100 text-amber-800|Libre',
         swap_pending: 'bg-purple-100 text-purple-800|Cambio pend.',
+        excused:      'bg-slate-100 text-slate-600|Anulada sin cargo',
         pending:      'bg-slate-100 text-slate-600|Pendiente'
       };
       const [cls, txt] = (map[status] || map.pending).split('|');
@@ -1884,7 +1955,7 @@
 
     window.confirmTaskWithPhoto = (taskId) => {
       const t = appState.tasks.find(x => x.id === taskId);
-      if (!t || !tempPhoto || !(t.checklist || []).every((_, i) => !!tempChecks[i])) return;
+      if (!t || t.status !== 'pending' || !tempPhoto || !(t.checklist || []).every((_, i) => !!tempChecks[i])) return;
       t.status = 'review';
       t.photo = tempPhoto;
       const taskDate = getTaskDateISO(t.day, t.previousWeekStart);
@@ -2212,6 +2283,77 @@
         : 'No había fotos aprobadas pendientes por limpiar.');
     };
 
+    function logAdminAdjustment(type, detail, reason) {
+      appState.adminAdjustments.unshift({
+        id: 'adj-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
+        type, detail, reason, by: currentUserId, createdAt: new Date().toISOString()
+      });
+    }
+
+    window.adminExcuseTask = e => {
+      e.preventDefault();
+      if (!isSupervisor(currentUserId)) return;
+      const form = new FormData(e.target);
+      const task = appState.tasks.find(t => t.id === form.get('task'));
+      const reason = String(form.get('reason') || '').trim();
+      if (!task || !['pending', 'review'].includes(task.status) || task.fromDeserterId || !reason) {
+        return showToast('Elige una tarea pendiente o en revisión y escribe el motivo.', 'warning');
+      }
+      if (!confirm('¿Anular "' + task.title + '" sin generar un cargo? Se conservará el registro.')) return;
+      task.status = 'excused';
+      task.excusedReason = reason;
+      logAdminAdjustment('task_excused', { taskId: task.id, personId: task.assigneeId, title: task.title }, reason);
+      addNotification(task.assigneeId, 'schedule', 'Tarea anulada sin cargo', '"' + task.title + '" se anuló. Motivo: ' + reason, task.id);
+      safeSave();
+      render();
+      showToast('Tarea anulada sin cargo.');
+    };
+
+    window.adminForgiveDebt = e => {
+      e.preventDefault();
+      if (!isSupervisor(currentUserId)) return;
+      const form = new FormData(e.target);
+      const selection = String(form.get('debt') || '');
+      const [mode, selectedId] = selection.split('|');
+      const selectedDebt = mode === 'one' ? appState.obligations.find(o => o.id === selectedId) : null;
+      const pid = mode === 'all' ? selectedId : selectedDebt?.debtorId;
+      const reason = String(form.get('reason') || '').trim();
+      if (!FAMILY.some(p => p.id === pid) || !reason) return showToast('Elige un perfil y escribe el motivo.', 'warning');
+      if (appState.pendingTransfers.some(t => t.debtorId === pid && t.status === 'pending')) {
+        return showToast('Primero resuelve el comprobante de pago pendiente de este perfil.', 'warning');
+      }
+      const debts = getUnpaidObligations(pid).filter(o => mode === 'all' || o.id === selectedId);
+      const amount = debts.reduce((sum, o) => sum + obligationRemaining(o), 0);
+      if (!amount) return showToast('Este perfil no tiene deuda pendiente.', 'info');
+      if (!confirm('¿Condonar ' + fmtMoney(amount) + ' pendientes de ' + getPersonName(pid) + '? Los pagos anteriores se conservan.')) return;
+      debts.forEach(o => { o.forgiven = (Number(o.forgiven) || 0) + obligationRemaining(o); });
+      logAdminAdjustment('debt_forgiven', { personId: pid, amount, obligationIds: debts.map(o => o.id) }, reason);
+      addMovement(pid, 'forgiveness', amount, 'Deuda condonada: ' + reason, currentUserId);
+      addNotification(pid, 'balance', 'Deuda condonada', 'Se condonaron ' + fmtMoney(amount) + ' pendientes. Motivo: ' + reason);
+      safeSave();
+      render();
+      showToast('Deuda pendiente condonada. El historial se conservó.');
+    };
+
+    window.adminGiveRecognition = e => {
+      e.preventDefault();
+      if (!isSupervisor(currentUserId)) return;
+      const form = new FormData(e.target);
+      const pid = String(form.get('person') || '');
+      const amount = Number(form.get('amount'));
+      const reason = String(form.get('reason') || '').trim();
+      if (!FAMILY.some(p => p.id === pid) || !Number.isSafeInteger(amount) || amount <= 0 || !reason) {
+        return showToast('Elige perfil, monto entero positivo y motivo.', 'warning');
+      }
+      if (!confirm('¿Sumar ' + fmtMoney(amount) + ' al balance de ' + getPersonName(pid) + ' como reconocimiento?')) return;
+      appState.balances[pid] = getBalance(pid) + amount;
+      addMovement(pid, 'earning', amount, 'Reconocimiento: ' + reason, currentUserId);
+      logAdminAdjustment('recognition', { personId: pid, amount }, reason);
+      safeSave();
+      render();
+      showToast('Reconocimiento registrado en el balance.');
+    };
+
     window.adminAddExtra = (e) => {
       e.preventDefault();
       const title = document.getElementById('extra-title').value.trim();
@@ -2328,7 +2470,7 @@
       if (player.position <= 1) return;
       const from = player.position;
       player.position = Math.max(1, from - 2);
-      game.recent.unshift({ userId: task.assigneeId, from, to: player.position, landing: player.position, kind: 'late', round: game.round });
+      game.recent.unshift({ id: 'late-' + task.id + '-' + (task.previousWeekStart || appState.weekStartDate), userId: task.assigneeId, from, to: player.position, landing: player.position, kind: 'late', round: game.round });
       game.recent = game.recent.slice(0, 12);
     }
 
@@ -2370,7 +2512,7 @@
         player.decayThrough = today;
         changed = true;
         if (player.position !== from) {
-          game.recent.unshift({ userId: id, from, to: player.position, landing: player.position, kind: 'rest', round: game.round });
+          game.recent.unshift({ id: 'rest-' + game.round + '-' + id + '-' + today, userId: id, from, to: player.position, landing: player.position, kind: 'rest', round: game.round });
         }
       });
       game.recent = game.recent.slice(0, 12);
@@ -2417,7 +2559,7 @@
         if (player.wins >= 3) awardBoardBadge(player, 'champion');
       }
       game.credited.push(key);
-      game.recent.unshift({ userId: task.assigneeId, from, landing, to, won, round: game.round });
+      game.recent.unshift({ id: 'move-' + key, userId: task.assigneeId, from, landing, to, won, round: game.round });
       game.recent = game.recent.slice(0, 12);
       return true;
     }
@@ -2516,6 +2658,7 @@
               </div>
             </div>
             <div class="flex items-center gap-2">
+              <button id="sync-indicator" type="button" onclick="openSyncDetails()" class="rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${syncStatus === 'synced' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">${({ connecting: 'Conectando', synced: 'Al día', saving: 'Guardando', offline: 'Sin conexión', conflict: 'Revisar cambios', error: 'Guardado pendiente' })[syncStatus]}</button>
               <span id="live-clock" class="hidden sm:inline-block px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-semibold text-slate-500 tabular-nums">--:--</span>
               <button type="button" onclick="setTab('notifs')" title="Notificaciones" class="relative p-2 rounded-xl transition ${activeTab === 'notifs' ? 'bg-slate-900 text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'}">
                 <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -2584,11 +2727,11 @@
       // Antes de la fecha de inicio NO se muestran tareas del día. Ya iniciada, se ocultan vencidas/perdidas.
       const mine = beforeStart
         ? []
-        : appState.tasks.filter(t => !t.previousWeekStart && t.assigneeId === user.id && t.day === today && t.status !== 'overdue' && t.status !== 'failed_pool');
+        : appState.tasks.filter(t => !t.previousWeekStart && t.assigneeId === user.id && t.day === today && !['overdue', 'failed_pool', 'excused'].includes(t.status));
       const isParent = user.id === 'beto' || user.id === 'claudia';
       const ami = (beforeStart || !isParent)
         ? []
-        : appState.tasks.filter(t => !t.previousWeekStart && t.assigneeId === 'amisadai' && (t.day === today || t.isExtra) && t.status !== 'overdue' && t.status !== 'failed_pool');
+        : appState.tasks.filter(t => !t.previousWeekStart && t.assigneeId === 'amisadai' && (t.day === today || t.isExtra) && !['overdue', 'failed_pool', 'excused'].includes(t.status));
       const myBalance = getBalance(user.id);
       const myDebt = getPersonDebtUnpaid(user.id);
       const myBank = appState.bankAccounts[user.id];
@@ -2606,7 +2749,7 @@
         const diff = parseTimeToMinutes(t.dueTime) - nowMins;
         return diff > 0 && diff <= 30;
       });
-      const myWeekTasks = appState.tasks.filter(t => !t.previousWeekStart && t.assigneeId === user.id && !t.fromDeserterId);
+      const myWeekTasks = appState.tasks.filter(t => !t.previousWeekStart && t.status !== 'excused' && t.assigneeId === user.id && !t.fromDeserterId);
       const myWeekDone = myWeekTasks.filter(t => t.status === 'completed' || t.status === 'review').length;
       const myTodayDone = mine.filter(t => t.status === 'completed' || t.status === 'review').length;
       const pctWeek = myWeekTasks.length ? Math.round((myWeekDone / myWeekTasks.length) * 100) : 0;
@@ -2755,7 +2898,7 @@
 
     function renderDiaria() {
       const selectedDay = dailyFilterDay || getTodayName();
-      const dayTasks = appState.tasks.filter(t => !t.previousWeekStart && t.day === selectedDay);
+      const dayTasks = appState.tasks.filter(t => !t.previousWeekStart && t.status !== 'excused' && t.day === selectedDay);
 
       return `
         <div class="space-y-5 animate-pop">
@@ -2822,7 +2965,7 @@
                     <tr>
                       <td class="p-3 font-bold text-slate-800 sticky left-0 bg-white z-10 whitespace-nowrap">${r.label}</td>
                       ${DAYS.map(d => {
-                        const cellTasks = appState.tasks.filter(t => t.day === d && r.match(t) && (!weeklyOnlyMine || t.assigneeId === currentUserId));
+                        const cellTasks = appState.tasks.filter(t => t.status !== 'excused' && !t.previousWeekStart && t.day === d && r.match(t) && (!weeklyOnlyMine || t.assigneeId === currentUserId));
                         return `
                           <td class="p-2 text-center align-middle ${d === getTodayName() ? 'bg-teal-50/30' : ''}">
                             ${cellTasks.length === 0
@@ -2960,12 +3103,70 @@
       `;
     }
 
+    function renderAdminAdjustments() {
+      const tasks = appState.tasks.filter(t => ['pending', 'review'].includes(t.status) && !t.fromDeserterId);
+      const debtors = FAMILY.filter(p => getPersonDebtUnpaid(p.id) > 0);
+      const peopleOptions = FAMILY.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+      const recognitionSuggestions = FAMILY.filter(p => {
+        const player = appState.boardGame.players[p.id];
+        const lastWeek = addDaysISO(appState.weekStartDate, -7) + ':' + p.id;
+        return appState.boardGame.perfectWeeks?.includes(lastWeek) ||
+          (player?.streak >= 5 && player.lastApprovalDate >= addDaysISO(toLocalISODate(), -1));
+      });
+      const debtOptions = debtors.map(p => `<optgroup label="${p.name}">
+        <option value="all|${p.id}">Toda la deuda · ${fmtMoney(getPersonDebtUnpaid(p.id))}</option>
+        ${getUnpaidObligations(p.id).map(o => `<option value="one|${escapeHtml(o.id)}">${escapeHtml(o.taskTitle || o.reason || 'Obligación')} · ${fmtMoney(obligationRemaining(o))}</option>`).join('')}
+      </optgroup>`).join('');
+      const oldDebts = debtors.map(p => {
+        const dates = getUnpaidObligations(p.id).map(o => Date.parse(o.createdAtISO)).filter(Number.isFinite);
+        const days = dates.length ? Math.floor((Date.now() - Math.min(...dates)) / 86400000) : null;
+        return `<div class="flex justify-between gap-2 text-xs"><span>${p.name} · ${fmtMoney(getPersonDebtUnpaid(p.id))}</span><span class="${days !== null && days >= 30 ? 'text-amber-700 font-bold' : 'text-slate-500'}">${days === null ? 'Antigüedad sin fecha' : days + ' días · deuda más antigua con fecha'}</span></div>`;
+      }).join('');
+      return `<div class="space-y-4">
+        <section class="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+          <h3 class="font-extrabold text-slate-900">Anular una tarea sin cargo</h3>
+          <p class="text-xs text-slate-600">La tarea sale de los pendientes y queda registrada como anulada. No genera deuda ni puntos.</p>
+          <form onsubmit="adminExcuseTask(event)" class="space-y-2 text-sm">
+            <select name="task" required class="w-full border rounded-xl p-2.5"><option value="">Elige una tarea</option>${tasks.map(t => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.title)} · ${escapeHtml(getPersonName(t.assigneeId))} · ${DAY_SHORT[t.day] || ''}</option>`).join('')}</select>
+            <input name="reason" required maxlength="240" placeholder="Motivo de la anulación" class="w-full border rounded-xl p-2.5" />
+            <button class="bg-slate-900 text-white rounded-xl px-4 py-2.5 font-bold">Anular sin cargo</button>
+          </form>
+        </section>
+        <section class="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+          <h3 class="font-extrabold text-slate-900">Revisar y condonar deudas</h3>
+          <p class="text-xs text-slate-600">Condona el importe pendiente del perfil. Los pagos anteriores se conservan y no se transfirá dinero.</p>
+          ${oldDebts || '<p class="text-xs text-slate-500">No hay deudas pendientes.</p>'}
+          ${debtors.length ? `<form onsubmit="adminForgiveDebt(event)" class="space-y-2 text-sm">
+            <select name="debt" required class="w-full border rounded-xl p-2.5"><option value="">Elige una deuda o un perfil</option>${debtOptions}</select>
+            <input name="reason" required maxlength="240" placeholder="Motivo de la condonación" class="w-full border rounded-xl p-2.5" />
+            <button class="bg-teal-700 text-white rounded-xl px-4 py-2.5 font-bold">Condonar pendiente</button>
+          </form>` : ''}
+        </section>
+        <section class="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+          <h3 class="font-extrabold text-slate-900">Reconocimiento manual</h3>
+          <p class="text-xs text-slate-600">Suma un bono al balance real con un motivo. Por ejemplo, un acuerdo familiar por constancia.</p>
+          ${recognitionSuggestions.length ? `<p class="text-xs text-teal-800">Para considerar por constancia reciente o semana impecable · ${recognitionSuggestions.map(p => p.name).join(', ')}. Revisa el historial antes de otorgar un bono.</p>` : ''}
+          <form onsubmit="adminGiveRecognition(event)" class="space-y-2 text-sm">
+            <select name="person" required class="w-full border rounded-xl p-2.5"><option value="">Elige un perfil</option>${peopleOptions}</select>
+            <input name="amount" type="number" min="1" step="1" required placeholder="Monto del bono" class="w-full border rounded-xl p-2.5" />
+            <input name="reason" required maxlength="240" placeholder="Motivo del reconocimiento" class="w-full border rounded-xl p-2.5" />
+            <button class="bg-emerald-700 text-white rounded-xl px-4 py-2.5 font-bold">Sumar reconocimiento</button>
+          </form>
+        </section>
+        <section class="bg-white rounded-3xl border border-slate-200 p-5 space-y-2">
+          <h3 class="font-extrabold text-slate-900">Historial de ajustes</h3>
+          ${appState.adminAdjustments.length ? appState.adminAdjustments.slice(0, 50).map(a => `<div class="text-xs border-t pt-2"><strong>${escapeHtml(a.type === 'task_excused' ? 'Tarea anulada' : a.type === 'debt_forgiven' ? 'Deuda condonada' : 'Reconocimiento')}</strong> · ${escapeHtml(a.detail.title || getPersonName(a.detail.personId))} · ${escapeHtml(a.reason)} · ${escapeHtml(getPersonName(a.by))} · ${escapeHtml(a.createdAt)}</div>`).join('') : '<p class="text-xs text-slate-500">Aún no hay ajustes registrados.</p>'}
+        </section>
+      </div>`;
+    }
+
     function renderAdmin() {
       const subTabs = [
         { id: 'revision', label: 'Revisión de fotos' },
         { id: 'balances', label: 'Balances y Pagos' },
         { id: 'horarios', label: 'Horarios y Recálculo' },
-        { id: 'extras',   label: 'Extras y Resumen' }
+        { id: 'extras',   label: 'Extras y Resumen' },
+        { id: 'ajustes',  label: 'Ajustes' }
       ];
       if (currentUserId === 'giovanni') subTabs.push({ id: 'claves', label: 'Contraseñas' });
 
@@ -3211,6 +3412,8 @@
             </div>
           </div>
         `;
+      } else if (adminSubTab === 'ajustes') {
+        content = renderAdminAdjustments();
       } else if (adminSubTab === 'extras') {
         const completed = appState.tasks.filter(t => t.status === 'completed').length;
         const overdue = appState.tasks.filter(t => t.status === 'overdue' || t.status === 'failed_pool').length;
@@ -3454,8 +3657,48 @@
       showToast('¡Avatar actualizado! Se ve bien por aquí.');
     };
 
+    window.openSyncDetails = () => { modal = { type: 'sync-details' }; render(); };
+    window.retrySharedSync = () => {
+      if (window.__retrySharedSync) window.__retrySharedSync();
+      else location.reload();
+    };
+    window.loadSharedVersion = () => {
+      if (confirm('¿Cargar la versión compartida? Se guardará una copia local de los cambios sin sincronizar.')) {
+        if (window.__loadSharedVersion) window.__loadSharedVersion();
+      }
+    };
+    window.downloadLocalCopy = () => {
+      const blob = new Blob([JSON.stringify(appState, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'casa-en-orden-copia-' + toLocalISODate() + '.json';
+      link.click();
+      localCopyRequested = true;
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
     function renderModal() {
       if (!modal) return '';
+
+      if (modal.type === 'sync-details') {
+        return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="closeModal()">
+          <div role="dialog" aria-modal="true" class="bg-white rounded-3xl p-5 w-full max-w-md space-y-3" onclick="event.stopPropagation()">
+            <h3 class="text-lg font-extrabold">Guardado compartido</h3>
+            <p class="text-sm text-slate-600">${({
+              connecting: 'Esperando la primera conexión con la versión compartida.',
+              synced: 'Los cambios confirmados están al día.',
+              saving: 'Hay cambios esperando confirmación.',
+              offline: 'Hay cambios locales o falta conexión. Puedes reintentar.',
+              error: 'El servicio no pudo guardar los cambios. Conserva una copia local y revisa el tamaño de los datos antes de reintentar.',
+              conflict: 'Dos cambios coinciden en el mismo dato. Tu copia local se conserva en este dispositivo. Revisa los cambios antes de cargar la versión compartida.'
+            })[syncStatus]}</p>
+            ${['offline', 'conflict', 'error'].includes(syncStatus) ? '<button type="button" onclick="retrySharedSync()" class="rounded-xl bg-teal-700 text-white px-3 py-2 text-sm font-bold">Reintentar</button>' : ''}
+            ${['conflict', 'error'].includes(syncStatus) ? '<button type="button" onclick="loadSharedVersion()" class="rounded-xl bg-slate-100 px-3 py-2 text-sm font-bold">Cargar versión compartida</button>' : ''}
+            ${['offline', 'conflict', 'error'].includes(syncStatus) ? '<p class="text-xs text-slate-600">Puedes descargar una copia local antes de continuar. Contiene datos personales y de pagos. Guárdala en un lugar privado.</p><button type="button" onclick="downloadLocalCopy()" class="rounded-xl bg-slate-100 px-3 py-2 text-sm font-bold">Descargar copia local</button>' : ''}
+            <button type="button" onclick="closeModal()" class="rounded-xl bg-slate-100 px-3 py-2 text-sm font-bold">Cerrar</button>
+          </div></div>`;
+      }
 
       if (modal.type === 'profile-editor' && profileDraft) {
         return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="closeModal()">
@@ -3811,6 +4054,9 @@
     // 9. ARRANQUE SEGURO
     // =========================================================================
     document.addEventListener('DOMContentLoaded', () => {
+      setTimeout(() => {
+        if (syncStatus === 'connecting') window.__setSyncStatus('offline');
+      }, 12000);
       const slot = document.getElementById('splash-logo-slot');
       if (slot) slot.innerHTML = renderAnimatedLogo(104, false);
 
@@ -3887,7 +4133,7 @@
     // Import the functions you need from the SDKs you need
     import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
     import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-analytics.js";
-    import { getFirestore, doc, getDoc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
+    import { getFirestore, doc, getDoc, getDocFromServer, setDoc, onSnapshot, runTransaction } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
     import { getMessaging, getToken } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-messaging.js";
 
     // Your web app's Firebase configuration
@@ -3945,38 +4191,169 @@
     };
 
     const stateRef = doc(db, "casa_en_orden", "state");
-    let ignoreNextSnapshot = false;
+    let lastLocal = null;
+    let latestRevision = -1;
+    let pending = 0;
+    let blocked = false;
+    let failedBase = null;
+    let committed = null;
+    let latestObserved = null;
+    let queue = Promise.resolve();
+    const copyState = value => value == null ? value : JSON.parse(JSON.stringify(value));
 
-    window.__casaFirestoreSync = async (stateObj) => {
+    function saveConflictCopy() {
       try {
-        ignoreNextSnapshot = true;
-        await setDoc(stateRef, { payload: JSON.stringify(stateObj), updatedAt: Date.now() });
-      } catch (e) {
-        console.warn("Firestore sync error:", e);
-      } finally {
-        setTimeout(() => { ignoreNextSnapshot = false; }, 300);
-      }
+        localStorage.setItem(STORAGE_KEY + '_sync_backup', JSON.stringify(appState));
+        return true;
+      } catch (e) { return false; }
+    }
+
+    function acceptShared(payload, revision) {
+      latestRevision = revision;
+      lastLocal = copyState(payload);
+      remoteHydrated = true;
+      localChangesBeforeSync = false;
+      try { localStorage.removeItem(STORAGE_KEY + '_pending'); } catch (e) {}
+      if (window.__applyRemoteState) window.__applyRemoteState(copyState(payload));
+      window.__setSyncStatus('synced');
+      setTimeout(() => {
+        if (blocked || pending || !remoteHydrated) return;
+        const advanced = advanceScheduleIfNeeded();
+        const preview = ensureSaturdayNextWeekPreview();
+        if (preview) safeSave();
+        const overdue = checkOverdueTasks(false);
+        const alerts = checkUpcomingAlerts();
+        if ((advanced || preview || overdue || alerts) && !modal) render();
+      }, 0);
+    }
+
+    function enqueueShared(stateObj, base) {
+      const local = copyState(stateObj);
+      lastLocal = copyState(local);
+      pending++;
+      window.__setSyncStatus('saving');
+      queue = queue.then(async () => {
+        if (blocked) return;
+        try {
+          const result = await runTransaction(db, async transaction => {
+            const snap = await transaction.get(stateRef);
+            const data = snap.exists() ? snap.data() : null;
+            const remote = data && data.payload ? JSON.parse(data.payload) : null;
+            let merged;
+            if (!remote) {
+              if (base) throw new Error('shared-state-conflict');
+              merged = local;
+            } else if (!base) {
+              if (JSON.stringify(remote) !== JSON.stringify(local)) throw new Error('shared-state-conflict');
+              merged = remote;
+            } else {
+              try { merged = mergeSharedState(base, local, remote); }
+              catch (e) { throw new Error('shared-state-conflict'); }
+            }
+            const revision = (Number(data && data.revision) || 0) + 1;
+            transaction.set(stateRef, { payload: JSON.stringify(merged), revision, updatedAt: Date.now() });
+            return { payload: merged, revision };
+          });
+          committed = result;
+          latestRevision = result.revision;
+        } catch (e) {
+          blocked = true;
+          failedBase = copyState(base);
+          saveConflictCopy();
+          const networkError = ['unavailable', 'deadline-exceeded', 'network-request-failed'].includes(String(e.code || '').split('/').pop());
+          window.__setSyncStatus(e.message === 'shared-state-conflict' ? 'conflict' : networkError ? 'offline' : 'error');
+        }
+      }).finally(() => {
+        pending--;
+        if (!pending && !blocked && committed) {
+          const result = latestObserved && latestObserved.revision > committed.revision ? latestObserved : committed;
+          committed = null;
+          acceptShared(result.payload, result.revision);
+        }
+      });
+    }
+
+    window.__casaFirestoreSync = stateObj => {
+      if (blocked) { saveConflictCopy(); return; }
+      enqueueShared(stateObj, copyState(lastLocal));
     };
 
-    onSnapshot(stateRef, (snap) => {
-      if (ignoreNextSnapshot) return;
+    window.__retrySharedSync = () => {
+      if (pending) return;
+      if (!remoteHydrated) { location.reload(); return; }
+      if (blocked && (failedBase || syncStatus === 'offline')) {
+        blocked = false;
+        const base = failedBase;
+        failedBase = null;
+        enqueueShared(appState, base);
+      } else if (!blocked) {
+        window.__casaFirestoreSync(appState);
+      } else {
+        window.__setSyncStatus('conflict');
+      }
+    };
+    window.addEventListener('online', () => {
+      if (blocked && syncStatus === 'offline') window.__retrySharedSync();
+    });
+    setInterval(() => {
+      if (blocked && syncStatus === 'offline' && navigator.onLine) window.__retrySharedSync();
+    }, 30000);
+
+    window.__loadSharedVersion = async () => {
+      if (pending) return;
+      try {
+        const snap = await getDocFromServer(stateRef);
+        if (!snap.exists() || !snap.data().payload) return;
+        const data = snap.data();
+        const payload = JSON.parse(data.payload);
+        if (!Array.isArray(payload.tasks)) return;
+        if (!saveConflictCopy()) {
+          if (!localCopyRequested || !confirm('No hay espacio para la copia local. ¿Ya guardaste la descarga y quieres continuar?')) {
+            showToast('Descarga una copia antes de cargar la versión compartida.', 'warning');
+            return;
+          }
+        }
+        blocked = false;
+        failedBase = null;
+        committed = null;
+        if (window.closeModal) window.closeModal();
+        acceptShared(payload, Number(data.revision) || 0);
+      } catch (e) { window.__setSyncStatus('offline'); }
+    };
+
+    onSnapshot(stateRef, { includeMetadataChanges: true }, snap => {
+      if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) {
+        if (!pending && !blocked) window.__setSyncStatus('offline');
+        return;
+      }
       if (!snap.exists()) {
-        // Es la primera vez en la historia: ahora sí se sube el estado inicial
-        remoteHydrated = true;
-        if (window.__casaFirestoreSync && appState) {
+        if (pending || blocked) return;
+        if (!remoteHydrated) {
+          remoteHydrated = true;
+          lastLocal = null;
           window.__casaFirestoreSync(appState);
         }
         return;
       }
-      remoteHydrated = true;
       const data = snap.data();
-      if (data && data.payload) {
-        try {
-          const parsed = JSON.parse(data.payload);
-          if (window.__applyRemoteState) window.__applyRemoteState(parsed);
-        } catch (e) {}
-      }
-    });
+      if (!data.payload) return;
+      try {
+        const payload = JSON.parse(data.payload);
+        const revision = Number(data.revision) || 0;
+        if (!Array.isArray(payload.tasks) || revision < latestRevision) return;
+        latestObserved = { payload: copyState(payload), revision };
+        if (pending || blocked) return;
+        if (!remoteHydrated && localChangesBeforeSync && JSON.stringify(appState) !== JSON.stringify(payload)) {
+          blocked = true;
+          remoteHydrated = true;
+          lastLocal = copyState(appState);
+          saveConflictCopy();
+          window.__setSyncStatus('conflict');
+          return;
+        }
+        acceptShared(payload, revision);
+      } catch (e) { window.__setSyncStatus('offline'); }
+    }, () => window.__setSyncStatus('offline'));
   </script>
 </body>
 </html>
