@@ -529,6 +529,9 @@
       if (!st.bankAccounts) st.bankAccounts = {};
       if (!st.depositAccount) st.depositAccount = null;
       if (!st.weeklyHistory) st.weeklyHistory = [];
+      if (!st.boardGame || !st.boardGame.players || !Array.isArray(st.boardGame.credited)) {
+        st.boardGame = createBoardGame();
+      }
       if (!st.pendingTransfers) st.pendingTransfers = [];
       if (!st.nextWeekPreview) st.nextWeekPreview = null;
       if (!st.seenPreviewBy) st.seenPreviewBy = {};
@@ -1555,6 +1558,7 @@
     };
     window.setTab = (t) => {
       activeTab = t;
+      if (t === 'juego' && applyBoardInactivity()) safeSave();
       checkOverdueTasks(false);
       render();
     };
@@ -2058,8 +2062,9 @@
 
     window.adminApprovePhoto = (taskId) => {
       const t = appState.tasks.find(x => x.id === taskId);
-      if (!t) return;
+      if (!t || t.status !== 'review') return;
       t.status = 'completed';
+      recordBoardMove(t);
       if (t.fromDeserterId && Number(t.bountyAmount) > 0) {
         const amt = wholeAmount(t.bountyAmount);
         appState.balances[t.assigneeId] = getBalance(t.assigneeId) + amt;
@@ -2271,6 +2276,138 @@
       `;
     }
 
+    // El tablero usa puntos de juego. Nunca modifica balances ni deudas.
+    const BOARD_FINISH = 30;
+    const BOARD_STEP = 4;
+    const BOARD_JUMPS = { 5: 11, 19: 8, 16: 22, 26: 23, 27: 30 };
+
+    function createBoardGame() {
+      const players = {};
+      FAMILY.forEach(p => { players[p.id] = { position: 1, points: 0, wins: 0, moves: 0, activeDate: null, decayThrough: null }; });
+      return { round: 1, players, credited: [], winnerId: null, recent: [] };
+    }
+
+    function applyBoardInactivity() {
+      const game = appState?.boardGame;
+      if (!game || game.winnerId) return false;
+      const today = toLocalISODate();
+      const dayNumber = iso => {
+        const [y, m, d] = iso.split('-').map(Number);
+        return Date.UTC(y, m - 1, d) / 86400000;
+      };
+      let changed = false;
+      Object.entries(game.players).forEach(([id, player]) => {
+        if (!player.activeDate || player.position <= 1) return;
+        // El día siguiente queda libre. Después baja dos casillas por día sin actividad.
+        const counted = Math.max(dayNumber(player.activeDate) + 1, dayNumber(player.decayThrough || player.activeDate));
+        const days = Math.max(0, dayNumber(today) - counted);
+        if (!days) return;
+        const from = player.position;
+        player.position = Math.max(1, from - days * 2);
+        player.decayThrough = today;
+        changed = true;
+        if (player.position !== from) {
+          game.recent.unshift({ userId: id, from, to: player.position, landing: player.position, kind: 'rest', round: game.round });
+        }
+      });
+      game.recent = game.recent.slice(0, 12);
+      return changed;
+    }
+
+    function recordBoardMove(task) {
+      const game = appState.boardGame;
+      if (!game || !task.assigneeId || !game.players[task.assigneeId]) return false;
+      const key = (task.previousWeekStart || appState.weekStartDate) + ':' + task.id;
+      if (game.credited.includes(key)) return false;
+      applyBoardInactivity();
+
+      // La ronda ganada se queda visible hasta el siguiente quehacer aprobado.
+      if (game.winnerId) {
+        game.round++;
+        game.winnerId = null;
+        Object.values(game.players).forEach(p => { p.position = 1; p.activeDate = null; p.decayThrough = null; });
+      }
+      const player = game.players[task.assigneeId];
+      const from = player.position;
+      const landing = Math.min(BOARD_FINISH, from + BOARD_STEP);
+      const to = BOARD_JUMPS[landing] || landing;
+      player.position = to;
+      player.activeDate = toLocalISODate();
+      player.decayThrough = player.activeDate;
+      player.moves++;
+      player.points++;
+      const won = to === BOARD_FINISH;
+      if (won) {
+        game.winnerId = task.assigneeId;
+        player.wins++;
+        player.points += 10;
+      }
+      game.credited.push(key);
+      game.recent.unshift({ userId: task.assigneeId, from, landing, to, won, round: game.round });
+      game.recent = game.recent.slice(0, 12);
+      return true;
+    }
+
+    function renderBoardGame() {
+      const game = appState.boardGame;
+      const players = FAMILY.filter(p => game.players[p.id]);
+      const ranking = [...players].sort((a, b) =>
+        game.players[b.id].points - game.players[a.id].points ||
+        game.players[b.id].wins - game.players[a.id].wins
+      );
+      const cells = [];
+      for (let row = 4; row >= 0; row--) {
+        for (let col = 0; col < 6; col++) {
+          const n = row * 6 + (row % 2 ? 6 - col : col + 1);
+          const jump = BOARD_JUMPS[n];
+          const occupants = players.filter(p => game.players[p.id].position === n);
+          const jumpLabel = jump ? (jump > n ? 'Escalera a ' : 'Serpiente a ') + jump : '';
+          const label = [n, jumpLabel, ...occupants.map(p => p.name)].filter(Boolean).join(', ');
+          cells.push(`
+            <div aria-label="${label}" title="${label}" class="min-w-0 min-h-[62px] sm:min-h-[88px] rounded-lg border p-1 flex flex-col justify-between gap-1 ${jump ? (jump > n ? 'bg-emerald-100 border-emerald-300' : 'bg-rose-100 border-rose-300') : 'bg-slate-50 border-slate-200'}">
+              <div class="flex items-center justify-between gap-0.5 text-xs font-extrabold text-slate-700">
+                <span>${n}</span><span>${n === BOARD_FINISH ? '🏁' : jump ? (jump > n ? '🪜' : '🐍') : ''}</span>
+              </div>
+              ${jump ? `<div class="text-[10px] font-bold text-slate-600">${jump > n ? '↑' : '↓'} ${jump}</div>` : ''}
+              <div class="flex flex-wrap gap-0.5">
+                ${occupants.map(p => `<span title="${p.name}" class="rounded px-1 text-[9px] font-extrabold" style="background:${p.color};color:${p.text}">${p.initials}</span>`).join('')}
+              </div>
+            </div>`);
+        }
+      }
+      const mine = game.players[currentUserId];
+      return `
+        <div class="space-y-5 animate-pop">
+          <section class="rounded-3xl bg-indigo-50 border border-indigo-200 p-4 sm:p-6 space-y-2">
+            <div class="text-xs font-bold text-indigo-700">Juego familiar · Ronda ${game.round}</div>
+            <h2 class="text-2xl font-extrabold text-indigo-950">🐍 Serpientes y escaleras</h2>
+            <p class="text-sm text-indigo-900">Cada tarea aprobada mueve tu ficha 4 casillas y suma 1 punto. Las escaleras te adelantan y las serpientes te hacen bajar. Llegar a la meta da 10 puntos extra.</p>
+            <p class="text-xs text-indigo-800">Después de un día de descanso, cada día completo sin tareas aprobadas baja 2 casillas, hasta la salida. Los puntos se conservan.</p>
+            ${mine ? `<div class="flex flex-wrap gap-2 text-xs font-bold text-indigo-900"><span class="bg-white rounded-xl px-3 py-2">Tu casilla · ${mine.position}</span><span class="bg-white rounded-xl px-3 py-2">Tus puntos · ${mine.points}</span><span class="bg-white rounded-xl px-3 py-2">Victorias · ${mine.wins}</span></div>` : ''}
+            ${game.winnerId ? `<div class="rounded-xl bg-amber-100 border border-amber-300 p-3 text-sm font-bold text-amber-900">🏆 ¡${getPersonName(game.winnerId)} ganó la ronda! La siguiente empieza cuando se apruebe otra tarea.</div>` : ''}
+          </section>
+          <section class="bg-white rounded-3xl border border-slate-200 p-3 sm:p-5 space-y-3">
+            <div class="flex flex-wrap justify-between items-center gap-2">
+              <h3 class="font-extrabold text-slate-900">Tablero</h3>
+              <div class="text-xs text-slate-600">🪜 Sube · 🐍 Baja · 🏁 Meta</div>
+            </div>
+            <div class="grid grid-cols-6 gap-1 sm:gap-2">${cells.join('')}</div>
+            <p class="text-xs text-slate-500">La ficha avanza solo cuando se aprueba la foto. Los puntos son del juego y no se convierten en dinero.</p>
+          </section>
+          <section class="bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 space-y-3">
+            <h3 class="font-extrabold text-slate-900">🏅 Tabla de puntos</h3>
+            ${ranking.map((p, i) => `<div class="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-sm">
+              <span class="font-bold text-slate-800">${i + 1}. ${p.name} ${p.id === currentUserId ? '· Tú' : ''}</span>
+              <span class="text-xs text-slate-600">${game.players[p.id].points} pts · ${game.players[p.id].wins} vict.</span>
+            </div>`).join('')}
+          </section>
+          <section class="bg-white rounded-3xl border border-slate-200 p-4 space-y-2">
+            <h3 class="font-extrabold text-slate-900">Últimos movimientos</h3>
+            ${game.recent.length ? game.recent.map(m => `<p class="text-xs text-slate-600">${getPersonName(m.userId)} · ${m.from} → ${m.to}${m.kind === 'rest' ? ' · Día de descanso' : ''}${m.landing !== m.to ? ` (desde ${m.landing})` : ''}${m.won ? ' · 🏆 Ganó la ronda' : ''}</p>`).join('') : '<p class="text-xs text-slate-500">El tablero espera la primera tarea aprobada.</p>'}
+          </section>
+        </div>`;
+    }
+
     function renderHeader() {
       const user = getPerson(currentUserId);
       const pendingSwaps = appState.swaps.filter(s => s.toUserId === user.id && s.status === 'pending').length;
@@ -2285,6 +2422,7 @@
         { id: 'mi-hoy',  label: todayPending && !isBeforeWeekStart() ? `Mi Hoy (${todayPending})` : 'Mi Hoy' },
         { id: 'diaria',  label: 'Diaria' },
         { id: 'semanal', label: 'Semanal' },
+        { id: 'juego',   label: '🐍 Juego' },
         { id: 'libres',  label: openPoolCount ? `Libres (${openPoolCount})` : 'Libres' },
         { id: 'cambios', label: pendingSwaps ? `Cambios (${pendingSwaps})` : 'Cambios' }
       ];
@@ -3462,6 +3600,7 @@
       if (activeTab === 'mi-hoy') body = renderMiHoy();
       else if (activeTab === 'diaria') body = renderDiaria();
       else if (activeTab === 'semanal') body = renderSemanal();
+      else if (activeTab === 'juego') body = renderBoardGame();
       else if (activeTab === 'libres') body = renderLibres();
       else if (activeTab === 'cambios') body = renderCambios();
       else if (activeTab === 'notifs') body = renderNotificaciones();
@@ -3537,11 +3676,13 @@
           lastDisplayDay = getTodayName();
         }
         const advanced = advanceScheduleIfNeeded();
+        const boardUpdated = applyBoardInactivity();
+        if (boardUpdated) safeSave();
         const previewUpdated = ensureSaturdayNextWeekPreview();
         if (previewUpdated) safeSave();
         const alertsUpdated = checkUpcomingAlerts();
         const overdueUpdated = checkOverdueTasks(true);
-        if ((overdueUpdated || advanced || previewUpdated || dayChanged || alertsUpdated) && !modal) render();
+        if ((overdueUpdated || advanced || previewUpdated || dayChanged || alertsUpdated || boardUpdated) && !modal) render();
       }, 60000);
 
       setTimeout(() => {
