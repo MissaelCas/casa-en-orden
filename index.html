@@ -699,7 +699,6 @@
           await window.__registerPushToken(VAPID_KEY, currentUserId);
           showToast('Alertas en segundo plano activadas.');
         }
-        await showPhoneNotification('Casa en Orden', '¡Listo! Ya te avisará con tus tareas reales aunque tengas la app cerrada.');
       } catch (err) {
         console.error('FCM error:', err);
         showToast('No se pudo registrar el token push.', 'warning');
@@ -720,30 +719,6 @@
         }
       }
       render();
-    };
-
-    // Ahora el botón "Probar sonido" toma TU primera tarea pendiente real de hoy (si tienes)
-    window.testPhoneAlert = async () => {
-      const name = getPersonName(currentUserId);
-      const today = getTodayName();
-      const realTask = appState.tasks.find(t =>
-        t.assigneeId === currentUserId &&
-        t.day === today &&
-        t.status === 'pending'
-      );
-
-      let title, msg;
-      if (realTask) {
-        [title, msg] = getTaskAlertCopy('soon', name, realTask.title, 15);
-      } else {
-        title = `¡Todo al día, ${name}! ✅`;
-        msg = 'Así se verán y sonarán tus avisos cuando tengas una tarea real por vencer.';
-      }
-
-      addNotification(currentUserId, 'extra', title, msg, realTask ? realTask.id : null);
-      safeSave();
-      render();
-      showToast('Alerta de prueba enviada.');
     };
 
     function checkUpcomingAlerts() {
@@ -2344,17 +2319,13 @@
             </div>
           </div>
 
-          ${('Notification' in window) ? `
+          ${('Notification' in window && Notification.permission !== 'granted') ? `
             <div class="bg-white rounded-2xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
                 <div class="font-bold text-slate-800">Alertas en este dispositivo</div>
-                <div class="text-slate-500">${Notification.permission === 'granted' ? 'Activadas con sonido y vibración.' : 'Actívalas para que te avise antes de vencer.'}</div>
+                <div class="text-slate-500">Actívalas para que te avise antes de vencer.</div>
               </div>
-              <div class="flex gap-2">
-                ${Notification.permission === 'granted'
-                  ? `<button type="button" onclick="testPhoneAlert()" class="px-3.5 py-2 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 font-bold">Probar sonido</button>`
-                  : `<button type="button" onclick="requestNotificationPermission()" class="px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold">Activar alertas</button>`}
-              </div>
+              <button type="button" onclick="requestNotificationPermission()" class="px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold">Activar alertas</button>
             </div>` : ''}
 
           ${!beforeStart && soonTasks.length ? `
