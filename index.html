@@ -1539,8 +1539,8 @@
         dailyFilterDay = getTodayName();
         showPassword = false;
         checkOverdueTasks(false);
-        if ('Notification' in window && Notification.permission === 'default') {
-          modal = { type: 'welcome-perms', data: {} };
+        if (window.__checkAndEnsurePushToken) {
+          window.__checkAndEnsurePushToken(VAPID_KEY, uid);
         }
         render();
         showToast(`¡Hola, ${getPersonName(uid)}!`);
@@ -3456,6 +3456,14 @@
       initAppState();
       render();
 
+      if (currentUserId) {
+        setTimeout(() => {
+          if (window.__checkAndEnsurePushToken) {
+            window.__checkAndEnsurePushToken(VAPID_KEY, currentUserId);
+          }
+        }, 1600); // espera a que termine el splash screen
+      }
+
       const params = new URLSearchParams(window.location.search);
       const goType = params.get('go');
       const goTaskId = params.get('taskId');
@@ -3503,7 +3511,7 @@
     // Import the functions you need from the SDKs you need
     import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
     import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-analytics.js";
-    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
+    import { getFirestore, doc, getDoc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
     import { getMessaging, getToken } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-messaging.js";
 
     // Your web app's Firebase configuration
@@ -3530,6 +3538,34 @@
         await setDoc(doc(db, "pushTokens", userId), { token, updatedAt: Date.now() }, { merge: true });
       }
       return token;
+    };
+
+    window.__checkAndEnsurePushToken = async (vapidKey, userId) => {
+      if (!userId || !('Notification' in window)) return;
+      try {
+        const snap = await getDoc(doc(db, "pushTokens", userId));
+        const hasToken = snap.exists() && !!snap.data()?.token;
+
+        // Si ya tiene token y el navegador tiene permiso, solo lo refresca en silencio
+        if (hasToken && Notification.permission === 'granted') {
+          await window.__registerPushToken(vapidKey, userId);
+          return;
+        }
+
+        // Si ya dio permiso en el teléfono pero NO está guardado en Firebase, lo guarda en silencio
+        if (!hasToken && Notification.permission === 'granted') {
+          await window.__registerPushToken(vapidKey, userId);
+          return;
+        }
+
+        // Si NO tiene token o NO ha dado permiso, abre el aviso para activarlo
+        if (!hasToken && !modal) {
+          modal = { type: 'welcome-perms', data: {} };
+          render();
+        }
+      } catch (err) {
+        console.warn("Error verificando pushToken:", err);
+      }
     };
 
     const stateRef = doc(db, "casa_en_orden", "state");
