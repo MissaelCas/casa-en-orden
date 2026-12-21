@@ -575,6 +575,22 @@
       } catch (e) {}
     }
 
+    const SASSY_SOON = [
+      (name, task, min) => [`¡Ejem, ${name}! 🤨`, `${task} no se va a hacer sola... te quedan ${min} min. ¿Le avanzas o te cobro?`],
+      (name, task, min) => [`Tic-tac, ${name} ⏳`, `En ${min} min vence "${task}". Yo nomás te aviso antes de que Mamá saque la libreta.`],
+      (name, task, min) => [`¿Todo bien por allá, ${name}? 👀`, `"${task}" sigue esperando y quedan ${min} min. Tú decides si haces la tarea o pagas.`]
+    ];
+
+    const SASSY_GRACE = [
+      (name, task) => [`¡Ya te pasaste, ${name}! 😬`, `Se acabó el tiempo para "${task}". Estás en tolerancia... todavía te salvas de la deuda.`],
+      (name, task) => [`A Mamá no le tiembla la mano 💸`, `"${task}" ya entró en tolerancia. Hazla ahorita antes de que te cueste.`]
+    ];
+
+    function pickSassy(list, ...args) {
+      const fn = list[Math.floor(Math.random() * list.length)];
+      return fn(...args);
+    }
+
     async function showPhoneNotification(title, body, taskId = null) {
       playAlertSound();
       // Vibración tipo WhatsApp (más insistente)
@@ -585,24 +601,22 @@
 
       const options = {
         body,
-        // Solo la palomita blanca con fondo transparente para el ícono chiquito
-        badge: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M16 33 L27 44 L48 21' fill='none' stroke='%23FFFFFF' stroke-width='8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E",
         vibrate: [300, 120, 300, 120, 500],
         requireInteraction: true,
         renotify: true,
         tag: taskId ? `task-${taskId}` : 'casa-en-orden-alerta',
-        data: { taskId, url: './' },
-        actions: [
-          { action: 'open', title: '👀 Ver tarea' },
-          { action: 'snooze', title: '⏰ Luego' }
-        ]
+        data: { taskId, url: new URL('./', window.location.href).href },
       };
 
       try {
         if (swReg && swReg.showNotification) {
           await swReg.showNotification(title, options);
         } else {
-          new Notification(title, options);
+          const n = new Notification(title, options);
+          n.onclick = () => {
+            window.focus();
+            n.close();
+          };
         }
       } catch (e) {}
     }
@@ -651,7 +665,13 @@
     };
 
     window.testPhoneAlert = async () => {
-      addNotification(currentUserId, 'extra', 'Prueba · Casa en Orden', 'Así sonarán tus avisos de quehaceres pendientes.');
+      const name = getPersonName(currentUserId);
+      addNotification(
+        currentUserId,
+        'extra',
+        `¡Ejem, ${name}! 🤨`,
+        'Los trastes no se van a lavar solos... y a Mamá no le tiembla la mano con las deudas. ¿Le avanzas o te cobro?'
+      );
       safeSave();
       render();
       showToast('Alerta de prueba enviada.');
@@ -663,6 +683,7 @@
       const todayISO = toLocalISODate();
       const now = new Date();
       const nowMins = now.getHours() * 60 + now.getMinutes();
+      const myName = getPersonName(currentUserId);
 
       appState.tasks.forEach(t => {
         if (t.assigneeId !== currentUserId || t.day !== today || t.status !== 'pending') return;
@@ -674,7 +695,8 @@
           const key = `soon-${todayISO}-${t.id}`;
           if (!wasAlertSent(key)) {
             markAlertSent(key);
-            addNotification(currentUserId, 'overdue', `Por vencer: ${t.title}`, `Te quedan ${diff} min (${t.dueTime}).`, t.id);
+            const [title, msg] = pickSassy(SASSY_SOON, myName, t.title, diff);
+            addNotification(currentUserId, 'overdue', title, msg, t.id);
             safeSave();
           }
         }
@@ -683,7 +705,8 @@
           const key = `grace-${todayISO}-${t.id}`;
           if (!wasAlertSent(key)) {
             markAlertSent(key);
-            addNotification(currentUserId, 'overdue', `En tolerancia: ${t.title}`, `Ya pasó las ${t.dueTime}. Hazla pronto para evitar deuda.`, t.id);
+            const [title, msg] = pickSassy(SASSY_GRACE, myName, t.title);
+            addNotification(currentUserId, 'overdue', title, msg, t.id);
             safeSave();
           }
         }
