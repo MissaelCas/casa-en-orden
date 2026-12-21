@@ -356,6 +356,7 @@
     let modal = null;
     let tempPhoto = null;
     let photoSelectionVersion = 0;
+    let profileDraft = null;
     let tempChecks = {};
     let lastRecalcMsg = '';
     let weeklyOnlyMine = false;
@@ -532,6 +533,8 @@
       if (!st.boardGame || !st.boardGame.players || !Array.isArray(st.boardGame.credited)) {
         st.boardGame = createBoardGame();
       }
+      if (!st.profileLooks) st.profileLooks = {};
+      if (!st.adminAdjustments) st.adminAdjustments = [];
       if (!st.pendingTransfers) st.pendingTransfers = [];
       if (!st.nextWeekPreview) st.nextWeekPreview = null;
       if (!st.seenPreviewBy) st.seenPreviewBy = {};
@@ -1008,7 +1011,7 @@
       appState.tasks.forEach(t => {
         const dayIdx = DAYS.indexOf(t.day);
         const isPast = dayIdx !== -1 && dayIdx < todayIdx;
-        const isLocked = ['completed', 'review', 'overdue', 'failed_pool', 'open_pool', 'swap_pending'].includes(t.status);
+        const isLocked = ['completed', 'review', 'overdue', 'failed_pool', 'open_pool', 'swap_pending', 'excused'].includes(t.status);
         if (isPast || isLocked || t.isExtra || t.fromDeserterId) {
           protectedTasks.push(t);
         } else {
@@ -1074,18 +1077,22 @@
     }
 
     function getUnpaidObligations(pid) {
-      return appState.obligations.filter(o => o.debtorId === pid && (Number(o.amount) - Number(o.paid)) > 0.005);
+      return appState.obligations.filter(o => o.debtorId === pid && obligationRemaining(o) > 0.005);
+    }
+
+    function obligationRemaining(o) {
+      return Math.max(0, (Number(o.amount) || 0) - (Number(o.paid) || 0) - (Number(o.forgiven) || 0));
     }
 
     function getPersonDebtUnpaid(pid) {
-      const sum = getUnpaidObligations(pid).reduce((s, o) => s + Math.max(0, Number(o.amount) - Number(o.paid)), 0);
+      const sum = getUnpaidObligations(pid).reduce((s, o) => s + obligationRemaining(o), 0);
       return wholeAmount(sum);
     }
 
     function getDebtBreakdownByBeneficiary(debtorId) {
       const map = {};
       getUnpaidObligations(debtorId).forEach(o => {
-        const rem = Math.max(0, Number(o.amount) - Number(o.paid));
+        const rem = obligationRemaining(o);
         if (rem <= 0.005) return;
         map[o.beneficiaryId] = (map[o.beneficiaryId] || 0) + rem;
       });
@@ -1155,7 +1162,7 @@
 
       pending.forEach((o, idx) => {
         if (leftToDistribute <= 0) return;
-        const rem = Math.max(0, Number(o.amount) - Number(o.paid));
+        const rem = obligationRemaining(o);
         const isLast = idx === pending.length - 1;
         const share = isLast
           ? Math.min(wholeAmount(rem), leftToDistribute)
@@ -1211,6 +1218,7 @@
         } else if (t.assigneeId) {
           const charge = getTaskCost(t.assigneeId);
           t.status = 'overdue';
+          recordBoardSetback(t);
           const res = createDebtWithAutoOffset(
             t.assigneeId,
             'mama',
@@ -1328,6 +1336,7 @@
 
       // Guarda una copia antes de poner el calendario de la nueva semana.
       checkOverdueTasks(false);
+      awardPerfectWeeks(start);
       appState.weeklyHistory.unshift({
         startDate: start,
         weekVariant: appState.weekVariant,
@@ -1414,10 +1423,17 @@
       return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border whitespace-nowrap" style="background:${p.color};color:${p.text};border-color:${p.border};">${p.name}</span>`;
     }
 
-    function avatar(id, size = 'sm') {
+    const AVATAR_ICONS = ['🐱', '🐶', '🦊', '🐼', '🐸', '🦉', '🐙', '🦋', '🌵', '🚀', '🎮', '🌻'];
+    const AVATAR_COLORS = ['#CCFBF1', '#DBEAFE', '#EDE9FE', '#FCE7F3', '#FEF3C7', '#DCFCE7'];
+
+    function avatar(id, size = 'sm', lookOverride = null) {
       const p = getPerson(id);
-      const cls = size === 'sm' ? 'w-8 h-8 text-xs' : 'w-10 h-10 text-sm';
-      return `<span class="${cls} inline-flex items-center justify-center rounded-full font-bold border shrink-0" style="background:${p.color};color:${p.text};border-color:${p.border};">${p.initials}</span>`;
+      const look = lookOverride || appState?.profileLooks?.[id] || {};
+      const cls = size === 'lg' ? 'w-16 h-16 text-2xl' : size === 'xs' ? 'w-5 h-5 text-[9px]' : size === 'sm' ? 'w-8 h-8 text-xs' : 'w-10 h-10 text-sm';
+      const color = AVATAR_COLORS.includes(look.color) ? look.color : p.color;
+      const icon = AVATAR_ICONS.includes(look.icon) ? look.icon : p.initials;
+      const photo = typeof look.photo === 'string' && look.photo.startsWith('data:image/jpeg;base64,') ? look.photo : null;
+      return `<span class="${cls} inline-flex items-center justify-center overflow-hidden rounded-full font-bold border shrink-0" style="background:${color};color:${p.text};border-color:${p.border};">${photo ? `<img src="${escapeHtml(photo)}" alt="" class="w-full h-full object-cover" />` : icon}</span>`;
     }
 
     function statusBadge(status) {
@@ -1450,7 +1466,7 @@
       setTimeout(() => el.remove(), 3500);
     }
 
-    function compressImage(file) {
+    function compressImage(file, maxDimension = 1280) {
       return new Promise((resolve, reject) => {
         if (file.type && !file.type.startsWith('image/')) {
           reject(new Error('Selecciona una imagen.'));
@@ -1465,7 +1481,7 @@
             try {
               if (!img.width || !img.height) throw new Error('Imagen vacía.');
               const canvas = document.createElement('canvas');
-              const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
+              const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
               canvas.width = Math.max(1, Math.round(img.width * scale));
               canvas.height = Math.max(1, Math.round(img.height * scale));
               const ctx = canvas.getContext('2d');
@@ -1565,7 +1581,7 @@
     window.setAdminSubTab = (t) => { adminSubTab = t; render(); };
     window.setDailyFilterDay = (d) => { dailyFilterDay = d; render(); };
     window.toggleWeeklyOnlyMine = () => { weeklyOnlyMine = !weeklyOnlyMine; render(); };
-    window.closeModal = () => { photoSelectionVersion++; modal = null; tempPhoto = null; tempChecks = {}; render(); };
+    window.closeModal = () => { photoSelectionVersion++; profileDraft = null; modal = null; tempPhoto = null; tempChecks = {}; render(); };
     window.markAllNotificationsRead = () => {
       if (!appState.notifications) return;
       appState.notifications.forEach(n => {
@@ -1871,6 +1887,10 @@
       if (!t || !tempPhoto || !(t.checklist || []).every((_, i) => !!tempChecks[i])) return;
       t.status = 'review';
       t.photo = tempPhoto;
+      const taskDate = getTaskDateISO(t.day, t.previousWeekStart);
+      const now = new Date();
+      t.submittedOnTime = taskDate > toLocalISODate(now) ||
+        (taskDate === toLocalISODate(now) && now.getHours() * 60 + now.getMinutes() <= parseTimeToMinutes(t.dueTime));
       t.completedAt = nowStamp();
       t.rejectReason = null;
       modal = null; tempPhoto = null; tempChecks = {};
@@ -2039,6 +2059,7 @@
       } else if (t.assigneeId) {
         const charge = getTaskCost(t.assigneeId);
         t.status = 'overdue';
+        recordBoardSetback(t);
         const res = createDebtWithAutoOffset(
           t.assigneeId, 'mama', charge,
           `No realizada: ${t.title} (${DAY_SHORT[t.day]} · ${t.dueTime})`,
@@ -2280,11 +2301,53 @@
     const BOARD_FINISH = 30;
     const BOARD_STEP = 4;
     const BOARD_JUMPS = { 5: 11, 19: 8, 16: 22, 26: 23, 27: 30 };
+    const BOARD_BADGES = {
+      debut: ['🌱', 'Primer paso', 'Una tarea aprobada.'],
+      streak: ['🔥', 'Buena racha', 'Cinco días seguidos con aprobaciones.'],
+      champion: ['🏆', 'Veteranía', 'Tres rondas ganadas.'],
+      perfect: ['💎', 'Semana impecable', 'Todas las tareas de la semana aprobadas y enviadas a tiempo, sin desertar.'],
+      comeback: ['🛠️', 'De vuelta', 'Tres tareas aprobadas después de un atraso.']
+    };
 
     function createBoardGame() {
       const players = {};
-      FAMILY.forEach(p => { players[p.id] = { position: 1, points: 0, wins: 0, moves: 0, activeDate: null, decayThrough: null }; });
-      return { round: 1, players, credited: [], winnerId: null, recent: [] };
+      FAMILY.forEach(p => { players[p.id] = { position: 1, points: 0, wins: 0, moves: 0, activeDate: null, decayThrough: null, badges: [] }; });
+      return { round: 1, players, credited: [], winnerId: null, recent: [], perfectWeeks: [] };
+    }
+
+    function awardBoardBadge(player, badge) {
+      if (!player.badges) player.badges = [];
+      if (!player.badges.includes(badge)) player.badges.push(badge);
+    }
+
+    function recordBoardSetback(task) {
+      const game = appState?.boardGame;
+      const player = game?.players?.[task.assigneeId];
+      if (!player || game.winnerId || task.previousWeekStart) return;
+      player.recoveryRemaining = 3;
+      if (player.position <= 1) return;
+      const from = player.position;
+      player.position = Math.max(1, from - 2);
+      game.recent.unshift({ userId: task.assigneeId, from, to: player.position, landing: player.position, kind: 'late', round: game.round });
+      game.recent = game.recent.slice(0, 12);
+    }
+
+    function awardPerfectWeeks(start) {
+      const game = appState?.boardGame;
+      if (!game) return;
+      if (!game.perfectWeeks) game.perfectWeeks = [];
+      FAMILY.forEach(person => {
+        const key = start + ':' + person.id;
+        const tasks = appState.tasks.filter(t => !t.previousWeekStart && !t.isExtra && t.status !== 'excused' && t.assigneeId === person.id);
+        const deserted = appState.deserters.some(d => d.personId === person.id);
+        if (!tasks.length || deserted || game.perfectWeeks.includes(key) ||
+            !tasks.every(t => t.status === 'completed' && t.submittedOnTime === true)) return;
+        const player = game.players[person.id];
+        if (!player) return;
+        game.perfectWeeks.push(key);
+        player.points += 5;
+        awardBoardBadge(player, 'perfect');
+      });
     }
 
     function applyBoardInactivity() {
@@ -2336,11 +2399,22 @@
       player.decayThrough = player.activeDate;
       player.moves++;
       player.points++;
+      awardBoardBadge(player, 'debut');
+      if (player.lastApprovalDate !== player.activeDate) {
+        player.streak = player.lastApprovalDate === addDaysISO(player.activeDate, -1) ? (player.streak || 0) + 1 : 1;
+        player.lastApprovalDate = player.activeDate;
+      }
+      if (player.streak >= 5) awardBoardBadge(player, 'streak');
+      if (player.recoveryRemaining > 0) {
+        player.recoveryRemaining--;
+        if (!player.recoveryRemaining) awardBoardBadge(player, 'comeback');
+      }
       const won = to === BOARD_FINISH;
       if (won) {
         game.winnerId = task.assigneeId;
         player.wins++;
         player.points += 10;
+        if (player.wins >= 3) awardBoardBadge(player, 'champion');
       }
       game.credited.push(key);
       game.recent.unshift({ userId: task.assigneeId, from, landing, to, won, round: game.round });
@@ -2370,7 +2444,7 @@
               </div>
               ${jump ? `<div class="text-[10px] font-bold text-slate-600">${jump > n ? '↑' : '↓'} ${jump}</div>` : ''}
               <div class="flex flex-wrap gap-0.5">
-                ${occupants.map(p => `<span title="${p.name}" class="rounded px-1 text-[9px] font-extrabold" style="background:${p.color};color:${p.text}">${p.initials}</span>`).join('')}
+                ${occupants.map(p => `<span title="${p.name}">${avatar(p.id, 'xs')}</span>`).join('')}
               </div>
             </div>`);
         }
@@ -2403,7 +2477,7 @@
           </section>
           <section class="bg-white rounded-3xl border border-slate-200 p-4 space-y-2">
             <h3 class="font-extrabold text-slate-900">Últimos movimientos</h3>
-            ${game.recent.length ? game.recent.map(m => `<p class="text-xs text-slate-600">${getPersonName(m.userId)} · ${m.from} → ${m.to}${m.kind === 'rest' ? ' · Día de descanso' : ''}${m.landing !== m.to ? ` (desde ${m.landing})` : ''}${m.won ? ' · 🏆 Ganó la ronda' : ''}</p>`).join('') : '<p class="text-xs text-slate-500">El tablero espera la primera tarea aprobada.</p>'}
+            ${game.recent.length ? game.recent.map(m => `<p class="text-xs text-slate-600">${getPersonName(m.userId)} · ${m.from} → ${m.to}${m.kind === 'rest' ? ' · Día de descanso' : m.kind === 'late' ? ' · Atraso' : ''}${m.landing !== m.to ? ` (desde ${m.landing})` : ''}${m.won ? ' · 🏆 Ganó la ronda' : ''}</p>`).join('') : '<p class="text-xs text-slate-500">El tablero espera la primera tarea aprobada.</p>'}
           </section>
         </div>`;
     }
@@ -2423,6 +2497,7 @@
         { id: 'diaria',  label: 'Diaria' },
         { id: 'semanal', label: 'Semanal' },
         { id: 'juego',   label: '🐍 Juego' },
+        { id: 'perfiles', label: 'Familia' },
         { id: 'libres',  label: openPoolCount ? `Libres (${openPoolCount})` : 'Libres' },
         { id: 'cambios', label: pendingSwaps ? `Cambios (${pendingSwaps})` : 'Cambios' }
       ];
@@ -2449,7 +2524,9 @@
                 </svg>
                 ${unreadNotifs > 0 ? `<span class="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold flex items-center justify-center ring-2 ring-white">${unreadNotifs > 9 ? '9+' : unreadNotifs}</span>` : ''}
               </button>
-              ${personPill(user.id)}
+              <button type="button" onclick="setTab('perfiles')" aria-label="Abrir perfiles" class="flex items-center gap-1.5 rounded-full bg-slate-100 pr-2.5">
+                ${avatar(user.id)} <span class="hidden sm:inline text-xs font-bold text-slate-700">${user.name}</span>
+              </button>
               <button onclick="logout()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700">Salir</button>
             </div>
           </div>
@@ -3290,8 +3367,118 @@
       `;
     }
 
+    function renderProfileBadges(id) {
+      const badges = appState.boardGame.players[id]?.badges || [];
+      return badges.length ? badges.filter(key => BOARD_BADGES[key]).map(key =>
+        `<span title="${BOARD_BADGES[key][2]}" class="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-1 text-[11px] font-bold text-amber-900">${BOARD_BADGES[key][0]} ${BOARD_BADGES[key][1]}</span>`
+      ).join('') : '<span class="text-xs text-slate-500">Todavía no hay logros. El primero llega con una tarea aprobada.</span>';
+    }
+
+    function renderProfiles() {
+      return `
+        <div class="space-y-5">
+          <section class="rounded-3xl bg-teal-50 border border-teal-200 p-5 space-y-3">
+            <h2 class="text-2xl font-extrabold text-teal-950">Familia y avatares</h2>
+            <p class="text-sm text-teal-900">Cada perfil puede elegir su foto, su personaje y su color.</p>
+            <button type="button" onclick="openProfileEditor()" class="rounded-xl bg-teal-700 text-white px-4 py-2.5 text-sm font-bold">Editar mi avatar</button>
+          </section>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            ${FAMILY.map(p => {
+              const player = appState.boardGame.players[p.id];
+              return `<section class="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+                <div class="flex items-center gap-3">${avatar(p.id, 'lg')}<div>
+                  <h3 class="font-extrabold text-slate-900">${p.name} ${p.id === currentUserId ? '· Tú' : ''}</h3>
+                  <p class="text-xs text-slate-500">${player?.points || 0} puntos · ${player?.wins || 0} victorias</p>
+                </div></div>
+                <div class="flex flex-wrap gap-1.5">${renderProfileBadges(p.id)}</div>
+              </section>`;
+            }).join('')}
+          </div>
+          <section class="bg-white rounded-3xl border border-slate-200 p-4 space-y-2">
+            <h3 class="font-extrabold text-slate-900">Cómo conseguir logros</h3>
+            ${Object.values(BOARD_BADGES).map(([icon, name, description]) => `<p class="text-xs text-slate-600"><strong>${icon} ${name}</strong> · ${description}</p>`).join('')}
+            <p class="text-xs text-slate-500">Una semana impecable suma 5 puntos de juego. Un atraso baja 2 casillas y activa el logro de recuperación. Los puntos no cambian tu dinero.</p>
+          </section>
+        </div>`;
+    }
+
+    window.openProfileEditor = () => {
+      if (!currentUserId) return;
+      profileDraft = { ...(appState.profileLooks[currentUserId] || {}) };
+      modal = { type: 'profile-editor' };
+      render();
+    };
+    window.chooseProfileIcon = icon => {
+      if (!profileDraft || !AVATAR_ICONS.includes(icon)) return;
+      profileDraft.version = (profileDraft.version || 0) + 1;
+      profileDraft.busy = false;
+      profileDraft.icon = icon;
+      profileDraft.photo = null;
+      render();
+    };
+    window.chooseProfileColor = color => {
+      if (!profileDraft || !AVATAR_COLORS.includes(color)) return;
+      profileDraft.color = color;
+      render();
+    };
+    window.pickProfilePhoto = async event => {
+      const file = event.target.files?.[0];
+      const draft = profileDraft;
+      if (!file || !draft) return;
+      event.target.value = '';
+      draft.busy = true;
+      const version = (draft.version || 0) + 1;
+      draft.version = version;
+      render();
+      try {
+        const photo = await compressImage(file, 256);
+        if (profileDraft !== draft || draft.version !== version) return;
+        draft.photo = photo;
+      } catch (err) {
+        if (profileDraft === draft && draft.version === version) showToast('No pude abrir esa foto. Prueba con otra imagen.', 'warning');
+      } finally {
+        if (profileDraft === draft && draft.version === version) { draft.busy = false; render(); }
+      }
+    };
+    window.saveProfileLook = () => {
+      if (!profileDraft || profileDraft.busy || !currentUserId) return;
+      appState.profileLooks[currentUserId] = {
+        icon: AVATAR_ICONS.includes(profileDraft.icon) ? profileDraft.icon : null,
+        color: AVATAR_COLORS.includes(profileDraft.color) ? profileDraft.color : null,
+        photo: profileDraft.photo || null
+      };
+      profileDraft = null;
+      modal = null;
+      safeSave();
+      render();
+      showToast('¡Avatar actualizado! Se ve bien por aquí.');
+    };
+
     function renderModal() {
       if (!modal) return '';
+
+      if (modal.type === 'profile-editor' && profileDraft) {
+        return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="closeModal()">
+          <div role="dialog" aria-modal="true" aria-label="Editar avatar" class="bg-white rounded-3xl p-5 w-full max-w-md max-h-[90vh] overflow-y-auto space-y-4" onclick="event.stopPropagation()">
+            <h3 class="text-xl font-extrabold text-slate-900">Dale tu estilo al avatar</h3>
+            <div class="flex justify-center">${avatar(currentUserId, 'lg', profileDraft)}</div>
+            <div class="space-y-2"><p class="text-xs font-bold text-slate-700">Elige un personaje</p>
+              <div class="grid grid-cols-6 gap-1.5">${AVATAR_ICONS.map(icon => `<button type="button" onclick="chooseProfileIcon('${icon}')" class="rounded-xl bg-slate-100 p-2 text-xl ${profileDraft.icon === icon && !profileDraft.photo ? 'ring-2 ring-teal-500' : ''}">${icon}</button>`).join('')}</div>
+            </div>
+            <div class="space-y-2"><p class="text-xs font-bold text-slate-700">Color de fondo</p>
+              <div class="flex gap-2">${AVATAR_COLORS.map((color, i) => `<button type="button" aria-label="Color ${i + 1}" onclick="chooseProfileColor('${color}')" class="w-8 h-8 rounded-full border border-slate-300 ${profileDraft.color === color ? 'ring-2 ring-teal-600' : ''}" style="background:${color}"></button>`).join('')}</div>
+            </div>
+            <label class="block rounded-xl border border-dashed border-slate-300 p-3 text-center text-xs font-bold text-teal-800 cursor-pointer">
+              ${profileDraft.busy ? 'Preparando foto…' : 'Elegir foto de perfil'}
+              <input type="file" accept="image/*" class="sr-only" onchange="pickProfilePhoto(event)" />
+            </label>
+            <div class="flex gap-2">
+              <button type="button" onclick="closeModal()" class="flex-1 rounded-xl bg-slate-100 py-2.5 text-sm font-bold">Cancelar</button>
+              <button type="button" onclick="saveProfileLook()" ${profileDraft.busy ? 'disabled' : ''} class="flex-1 rounded-xl bg-teal-700 disabled:bg-slate-300 text-white py-2.5 text-sm font-bold">Guardar</button>
+            </div>
+          </div>
+        </div>`;
+      }
 
       if (modal.type === 'bank-account') {
         const cur = appState.bankAccounts[currentUserId] || { bank: '', clabe: '', holder: '' };
@@ -3601,6 +3788,7 @@
       else if (activeTab === 'diaria') body = renderDiaria();
       else if (activeTab === 'semanal') body = renderSemanal();
       else if (activeTab === 'juego') body = renderBoardGame();
+      else if (activeTab === 'perfiles') body = renderProfiles();
       else if (activeTab === 'libres') body = renderLibres();
       else if (activeTab === 'cambios') body = renderCambios();
       else if (activeTab === 'notifs') body = renderNotificaciones();
