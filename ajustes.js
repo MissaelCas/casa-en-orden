@@ -1,4 +1,222 @@
 // Solicitudes y ajustes manuales del calendario familiar.
+let adminProfileId = null;
+let adminProfileSection = 'tasks';
+let adminProfileFilter = 'all';
+let adminProfileLimit = 12;
+
+function profileTaskList(pid) {
+  const map = new Map();
+  const belongs = t => t.assigneeId === pid || (!t.assigneeId && t.fromDeserterId === pid);
+  for (const t of appState.tasks) {
+    if (belongs(t)) map.set(t.id, { ...t, current: true, weekStart: t.previousWeekStart || appState.weekStartDate });
+  }
+  for (const w of appState.weeklyHistory || []) {
+    for (const t of w.tasks || []) {
+      if (!map.has(t.id) && belongs(t)) map.set(t.id, { ...t, current: false, weekStart: t.previousWeekStart || w.startDate });
+    }
+  }
+  return [...map.values()].sort((a,b) => getTaskDateISO(b.day, b.weekStart).localeCompare(getTaskDateISO(a.day, a.weekStart)));
+}
+
+window.selectAdminProfile = (pid, section = 'tasks') => {
+  if (!isSupervisor(currentUserId)) return;
+  adminProfileId = FAMILY.some(p => p.id === pid) ? pid : null;
+  adminProfileSection = section === 'debts' ? 'debts' : 'tasks'; adminProfileFilter = 'all'; adminProfileLimit = 12;
+  render();
+};
+
+window.setAdminProfileSection = section => {
+  if (!['tasks','debts'].includes(section)) return;
+  adminProfileSection = section; render();
+};
+
+window.setAdminProfileFilter = filter => {
+  adminProfileFilter = filter; adminProfileLimit = 12; render();
+};
+
+window.moreAdminProfileTasks = () => { adminProfileLimit += 12; render(); };
+
+window.openProfileTask = id => {
+  if (!isSupervisor(currentUserId)) return;
+  if (appState.tasks.some(t => t.id === id)) return openTaskDetail(id);
+  modal = { type: 'profile-archive', data: { id } }; render();
+};
+
+window.openProfileEdit = id => {
+  if (!isSupervisor(currentUserId)) return;
+  const t = appState.tasks.find(x => x.id === id);
+  if (!t || t.status !== 'pending' || t.previousWeekStart || t.reopenedUntil) return;
+  modal = { type: 'profile-edit', data: { id } }; render();
+};
+
+function renderProfileEdit(id) {
+  const t = appState.tasks.find(x => x.id === id);
+  if (!t || !isSupervisor(currentUserId)) return '';
+  const mins = parseTimeToMinutes(t.dueTime);
+  const time = String(Math.floor(mins / 60)).padStart(2,'0') + ':' + String(mins % 60).padStart(2,'0');
+  return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="closeModal()">
+    <form onsubmit="adminEditTask(event)" onclick="event.stopPropagation()" class="bg-white rounded-3xl p-6 w-full max-w-md space-y-3 max-h-[90vh] overflow-y-auto">
+      <h3 class="font-extrabold text-lg">Editar tarea</h3>
+      <input type="hidden" name="task" value="${escapeHtml(t.id)}" />
+      <label class="block text-xs font-bold">Nombre<input name="title" value="${escapeHtml(t.title)}" required maxlength="100" class="block w-full border rounded-xl p-2" /></label>
+      <label class="block text-xs font-bold">Descripción<textarea name="description" class="block w-full border rounded-xl p-2">${escapeHtml(t.description || '')}</textarea></label>
+      <label class="block text-xs font-bold">Pasos<textarea name="checklist" class="block w-full border rounded-xl p-2">${escapeHtml((t.checklist || []).join('\n'))}</textarea></label>
+      <label class="block text-xs font-bold">Responsable<select name="owner" class="block w-full border rounded-xl p-2">
+        ${FAMILY.map(p => `<option value="${p.id}" ${p.id === t.assigneeId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}</select></label>
+      <div class="grid grid-cols-2 gap-2">
+        <label class="text-xs font-bold">Fecha<input type="date" name="date" value="${getTaskDateISO(t.day)}" required class="block w-full border rounded-xl p-2" /></label>
+        <label class="text-xs font-bold">Hora<input type="time" name="time" value="${time}" required class="block w-full border rounded-xl p-2" /></label>
+      </div>
+      <input name="reason" required placeholder="Motivo del ajuste" class="w-full border rounded-xl p-2 text-sm" />
+      <button class="w-full bg-teal-700 text-white rounded-xl p-2 font-bold">Guardar cambios</button>
+      <button type="button" onclick="closeModal()" class="w-full bg-slate-100 rounded-xl p-2">Cancelar</button>
+    </form></div>`;
+}
+
+function renderProfileArchive(id) {
+  if (!isSupervisor(currentUserId)) return '';
+  const t = findReactivationTask(id);
+  if (!t) return '';
+  return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="closeModal()">
+    <div class="bg-white rounded-3xl p-6 w-full max-w-md space-y-3" onclick="event.stopPropagation()">
+      <h3 class="font-extrabold text-lg">${escapeHtml(t.title)}</h3>
+      <p class="text-xs text-slate-500">${formatShortDate(getTaskDateISO(t.day,t.previousWeekStart))} · ${escapeHtml(t.dueTime || '')}</p>
+      ${statusBadge(t.status)}
+      <p class="text-sm">${escapeHtml(t.description || '')}</p>
+      ${t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="adminReactivateTask('${t.id}')" class="bg-teal-700 text-white rounded-xl px-3 py-2 text-sm font-bold">Reactivar · 2 h</button>` : ''}
+      <button onclick="closeModal()" class="bg-slate-100 rounded-xl px-3 py-2 text-sm">Cerrar</button>
+    </div></div>`;
+}
+
+window.adminForgiveProfileDebt = e => {
+  e.preventDefault();
+  if (!isSupervisor(currentUserId)) return;
+  const form = new FormData(e.target);
+  const debt = appState.obligations.find(o => o.id === form.get('debt') && o.debtorId === adminProfileId);
+  const amount = Number(form.get('amount')), reason = String(form.get('reason') || '').trim();
+  if (!debt || !Number.isSafeInteger(amount) || amount < 1 || amount > obligationRemaining(debt) || !reason)
+    return showToast('Revisa el importe y escribe un motivo.', 'warning');
+  if (appState.pendingTransfers.some(p => p.debtorId === debt.debtorId && p.status === 'pending'))
+    return showToast('Primero resuelve los pagos pendientes de este perfil.', 'warning');
+  if (!confirm('¿Condonar ' + fmtMoney(amount) + ' a ' + getPersonName(debt.debtorId) + '?')) return;
+  debt.forgiven = (Number(debt.forgiven) || 0) + amount;
+  logAdminAdjustment('debt_forgiven', { personId: debt.debtorId, amount, obligationIds: [debt.id] }, reason);
+  addMovement(debt.debtorId, 'forgiveness', amount, 'Deuda condonada: ' + reason, currentUserId);
+  addNotification(debt.debtorId, 'payment', 'Deuda condonada', 'Se condonaron ' + fmtMoney(amount) + '. Motivo: ' + reason);
+  safeSave(); render(); showToast('Condonación registrada.');
+};
+
+function renderAdminProfiles() {
+  if (!isSupervisor(currentUserId)) return '';
+  if (!adminProfileId) {
+    return `<section class="space-y-3">
+      <div><h2 class="text-xl font-extrabold">Gestionar perfiles</h2>
+        <p class="text-sm text-slate-600">Elige una persona para ver sus tareas y deudas.</p></div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        ${FAMILY.map(p => {
+          const tasks = profileTaskList(p.id);
+          const overdue = tasks.filter(t => t.status === 'overdue').length;
+          const review = tasks.filter(t => t.status === 'review').length;
+          const requests = appState.reactivationRequests.filter(r => r.personId === p.id && r.status === 'pending').length;
+          return `<button onclick="selectAdminProfile('${p.id}')" class="text-left bg-white rounded-2xl border border-slate-200 p-4 space-y-2 hover:border-teal-500">
+            <div class="flex items-center gap-3">${avatar(p.id, 'lg')}<div><h3 class="font-extrabold">${escapeHtml(p.name)}</h3>
+              <p class="text-xs text-slate-500">${p.age} años</p></div></div>
+            <div class="flex flex-wrap gap-2 text-xs">
+              <span class="bg-slate-100 rounded-lg px-2 py-1">Deuda ${fmtMoney(getPersonDebtUnpaid(p.id))}</span>
+              ${overdue ? `<span class="bg-rose-50 text-rose-800 rounded-lg px-2 py-1">${overdue} vencidas</span>` : ''}
+              ${review || requests ? `<span class="bg-amber-50 text-amber-800 rounded-lg px-2 py-1">${review + requests} por revisar</span>` : ''}
+            </div>
+            <span class="text-xs font-bold text-teal-700">Abrir perfil →</span>
+          </button>`;
+        }).join('')}
+      </div>
+    </section>`;
+  }
+  const person = getPerson(adminProfileId);
+  const tasks = profileTaskList(person.id);
+  const filters = [
+    ['all','Todas'], ['pending','Pendientes'], ['review','En revisión'],
+    ['completed','Realizadas'], ['overdue','Vencidas'], ['released','Liberadas']
+  ];
+  const matches = (t, f) => f === 'all' || (f === 'released' ? t.status === 'open_pool' : t.status === f);
+  const visible = tasks.filter(t => matches(t, adminProfileFilter));
+  const requests = appState.reactivationRequests.filter(r => r.personId === person.id && r.status === 'pending');
+  const labels = { pending:'Pendiente', review:'En revisión', completed:'Realizada', overdue:'Vencida',
+    open_pool:'Liberada', failed_pool:'Sin realizar', swap_pending:'Cambio pendiente', excused:'Anulada' };
+  return `<section class="space-y-3">
+    <button onclick="selectAdminProfile(null)" class="text-xs font-bold text-teal-700">← Todos los perfiles</button>
+    <div class="bg-white border rounded-2xl p-4 space-y-3">
+      <div class="flex items-center gap-3">${avatar(person.id,'lg')}<div>
+        <h2 class="text-xl font-extrabold">${escapeHtml(person.name)}</h2>
+        <p class="text-xs text-slate-500">Balance ${fmtMoney(getBalance(person.id))} · Deuda ${fmtMoney(getPersonDebtUnpaid(person.id))}</p>
+      </div></div>
+      <div class="flex gap-2">
+        <button onclick="setAdminProfileSection('tasks')" class="rounded-xl px-4 py-2 text-sm font-bold ${adminProfileSection === 'tasks' ? 'bg-teal-700 text-white' : 'bg-slate-100'}">Tareas</button>
+        <button onclick="setAdminProfileSection('debts')" class="rounded-xl px-4 py-2 text-sm font-bold ${adminProfileSection === 'debts' ? 'bg-teal-700 text-white' : 'bg-slate-100'}">Deudas y pagos</button>
+      </div>
+    </div>
+    ${adminProfileSection === 'tasks' ? `
+      ${requests.length ? `<div class="bg-amber-50 border border-amber-200 rounded-2xl p-3 space-y-2">
+        <h3 class="font-bold text-sm">Solicitudes de reactivación</h3>
+        ${requests.map(r => `<div class="text-xs space-y-1"><p><strong>${escapeHtml(r.title)}</strong> · ${escapeHtml(r.reason)}</p>
+          <button onclick="respondReactivation('${r.id}',true)" class="bg-teal-700 text-white rounded-lg px-3 py-2 font-bold">Aceptar · 2 horas</button>
+          <button onclick="respondReactivation('${r.id}',false)" class="bg-white rounded-lg px-3 py-2">Rechazar</button></div>`).join('')}
+      </div>` : ''}
+      <div class="flex flex-wrap gap-1.5">
+        ${filters.map(([id,label]) => `<button onclick="setAdminProfileFilter('${id}')" class="rounded-lg px-2.5 py-1.5 text-xs font-bold ${adminProfileFilter === id ? 'bg-slate-900 text-white' : 'bg-white border text-slate-600'}">${label} · ${tasks.filter(t => matches(t,id)).length}</button>`).join('')}
+      </div>
+      <div class="space-y-2">
+        ${visible.slice(0,adminProfileLimit).map(t => `<article class="bg-white rounded-2xl border border-slate-200 p-3 space-y-2">
+          <div class="flex justify-between items-start gap-2"><div>
+            <h3 class="text-sm font-extrabold">${escapeHtml(t.title)}</h3>
+            <p class="text-xs text-slate-500">${formatShortDate(getTaskDateISO(t.day,t.weekStart))} · ${escapeHtml(t.dueTime || '')} · ${labels[t.status] || t.status}</p>
+          </div>${statusBadge(t.status)}</div>
+          <div class="flex flex-wrap gap-2 text-xs font-bold">
+            <button onclick="openProfileTask('${t.id}')" class="bg-slate-100 rounded-lg px-3 py-2">Ver detalle</button>
+            ${t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="adminReactivateTask('${t.id}')" class="bg-teal-700 text-white rounded-lg px-3 py-2">Reactivar · 2 h</button>` : ''}
+            ${t.current && t.status === 'pending' && !t.previousWeekStart && !t.reopenedUntil ? `<button onclick="openProfileEdit('${t.id}')" class="bg-teal-50 text-teal-800 rounded-lg px-3 py-2">Editar</button>` : ''}
+            ${t.current && t.status === 'open_pool' ? `<button onclick="adminReturnReleasedTask('${t.id}')" class="bg-teal-50 text-teal-800 rounded-lg px-3 py-2">Devolver</button>` : ''}
+          </div>
+        </article>`).join('') || '<p class="text-sm text-slate-500">No hay tareas en este filtro.</p>'}
+      </div>
+      ${visible.length > adminProfileLimit ? '<button onclick="moreAdminProfileTasks()" class="bg-slate-100 rounded-xl px-4 py-2 text-sm font-bold">Ver más</button>' : ''}
+    ` : renderAdminProfileDebts(person.id)}
+  </section>`;
+}
+
+function renderAdminProfileDebts(pid) {
+  const debts = getUnpaidObligations(pid);
+  const payments = appState.pendingTransfers.filter(p => p.debtorId === pid || p.beneficiaryId === pid);
+  const paymentLabels = { pending:'Por confirmar', approved:'Confirmado', partial:'Parcial', rejected:'Rechazado', split:'Distribuido', unmatched:'Sin vincular' };
+  const owedToPerson = FAMILY.filter(p => p.id !== pid).map(p => ({
+    id: p.id, amount: getDebtBreakdownByBeneficiary(p.id)[pid] || 0
+  })).filter(p => p.amount > 0);
+  return `<div class="space-y-3">
+    <h3 class="font-bold text-sm">Deudas de este perfil</h3>
+    ${debts.map(o => `<details class="bg-white rounded-2xl border p-3 space-y-2">
+      <summary class="cursor-pointer text-sm font-bold">${escapeHtml(o.taskTitle || o.reason || 'Deuda')} · ${fmtMoney(obligationRemaining(o))}</summary>
+      <p class="text-xs text-slate-500">A favor de ${escapeHtml(getPersonName(o.beneficiaryId))}</p>
+      <form onsubmit="adminForgiveProfileDebt(event)" class="space-y-2 text-xs">
+        <input type="hidden" name="debt" value="${escapeHtml(o.id)}" />
+        <label class="block font-bold">Condonar importe<input name="amount" type="number" min="1" max="${obligationRemaining(o)}" value="${obligationRemaining(o)}" required class="block w-full border rounded-lg p-2" /></label>
+        <input name="reason" required maxlength="240" placeholder="Motivo" class="w-full border rounded-lg p-2" />
+        <button class="bg-teal-700 text-white rounded-lg px-3 py-2 font-bold">Condonar</button>
+      </form>
+    </details>`).join('') || '<p class="text-xs text-slate-500">Sin deudas pendientes.</p>'}
+    <h3 class="font-bold text-sm">Le deben a este perfil</h3>
+    ${owedToPerson.map(p => `<button onclick="selectAdminProfile('${p.id}','debts')" class="block w-full text-left bg-white border rounded-xl p-3 text-sm">${escapeHtml(getPersonName(p.id))} · <strong>${fmtMoney(p.amount)}</strong></button>`).join('') || '<p class="text-xs text-slate-500">Nadie le debe actualmente.</p>'}
+    ${payments.length ? `<details class="bg-white border rounded-2xl p-3 space-y-2">
+      <summary class="cursor-pointer text-sm font-bold">Historial de pagos · ${payments.length}</summary>
+      ${payments.slice(0,30).map(p => `<p class="text-xs border-t pt-2">
+        ${escapeHtml(getPersonName(p.debtorId))} → ${escapeHtml(getPersonName(p.beneficiaryId))}
+        · ${fmtMoney(p.amount)} · ${paymentLabels[p.status] || p.status}
+        ${p.receivedAmount != null ? ' · Recibido ' + fmtMoney(p.receivedAmount) : ''}
+      </p>`).join('')}
+    </details>` : ''}
+    ${pid === currentUserId ? '<button onclick="openMyPayments()" class="bg-teal-700 text-white rounded-xl px-4 py-2 text-sm font-bold">Mis pagos y confirmaciones</button>' : '<p class="text-xs text-slate-500">Cada destinatario confirma sus pagos desde su propio perfil.</p>'}
+  </div>`;
+}
+
 function normalizePersonalPayments(st) {
   const additions = [];
   for (const payment of st.pendingTransfers) {
@@ -479,6 +697,7 @@ window.respondReactivation = (id, accept) => {
     task.status = 'pending'; task.photo = null; task.completedAt = null; task.rejectReason = null;
     logAdminAdjustment('task_reactivated', { taskId: task.id, personId: r.personId, title: task.title, amount }, r.reason);
   }
+  modal = null;
   r.status = accept ? 'accepted' : 'rejected';
   r.resolvedBy = currentUserId; r.resolvedAt = new Date().toISOString();
   addNotification(r.personId, 'schedule', accept ? 'Tarea reactivada' : 'Solicitud rechazada',
@@ -549,5 +768,5 @@ window.adminEditTask = e => {
   t.assigneeId = owner; t.manualAdjustment = true;
   logAdminAdjustment('task_edited', { taskId: t.id, personId: owner, title: t.title }, reason);
   addNotification(owner, 'schedule', 'Tarea ajustada', t.title + ' · ' + date + ' ' + time + ' · ' + reason, t.id);
-  safeSave(); render(); showToast('Tarea actualizada.');
+  modal = null; safeSave(); render(); showToast('Tarea actualizada.');
 };
