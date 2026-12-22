@@ -61,7 +61,7 @@ function applyPersonalTheme() {
 function restoreLastSection(uid) {
   try {
     const tab = localStorage.getItem('casa-last-tab-' + uid);
-    const allowed = ['mi-hoy','diaria','semanal','juego','perfiles','libres','cambios','notifs','preferencias'];
+    const allowed = ['mi-hoy','diaria','semanal','juego','perfiles','libres','cambios','notifs','preferencias','mi-perfil'];
     return allowed.includes(tab) || (tab === 'admin' && isSupervisor(uid)) ? tab : 'mi-hoy';
   } catch (_) { return 'mi-hoy'; }
 }
