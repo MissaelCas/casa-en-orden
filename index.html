@@ -107,7 +107,12 @@
       const release = await response.json();
       if (!/^\d+\.\d+\.\d+$/.test(release.version) || !Array.isArray(release.changes)) throw new Error('Versión inválida.');
       window.__familyRelease = release;
-      for (const file of ['ajustes.js','familia.js','premios.js','experiencia.js','version-ui.js']) {
+      await new Promise((resolve,reject) => {
+        const css = document.createElement('link'); css.rel = 'stylesheet';
+        css.href = './interfaz.css?v=' + encodeURIComponent(release.version);
+        css.onload = resolve; css.onerror = reject; document.head.appendChild(css);
+      });
+      for (const file of ['ajustes.js','familia.js','premios.js','experiencia.js','interfaz.js','version-ui.js']) {
         await new Promise((resolve,reject) => {
           const script = document.createElement('script');
           script.src = './' + file + '?v=' + encodeURIComponent(release.version);
@@ -2662,34 +2667,11 @@
       return `
         
         <div class="space-y-6 animate-pop">
-          <div class="rounded-3xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4" style="background:${user.color}66;border-color:${user.border};">
-            <div>
-              <div class="text-xs font-bold uppercase" style="color:${user.text};">${today} · Semana ${appState.weekVariant}</div>
-              <h2 class="text-2xl font-extrabold text-slate-900 mt-0.5">Tus quehaceres de hoy</h2>
-              <p class="text-xs sm:text-sm text-slate-600 mt-0.5">Abre una tarea, marca los pasos y sube la foto del resultado.</p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2 shrink-0">
-              <div class="bg-white/90 border border-slate-200 px-4 py-2 rounded-2xl text-center">
-                <div class="text-[10px] uppercase font-bold text-slate-500">Mi balance</div>
-                <div class="text-lg font-extrabold text-emerald-700">${fmtMoney(myBalance)}</div>
-              </div>
-              <div class="bg-white/90 border ${myDebt > 0 ? 'border-rose-300' : 'border-slate-200'} px-4 py-2 rounded-2xl text-center">
-                <div class="text-[10px] uppercase font-bold text-slate-500">Mi deuda</div>
-                <div class="text-lg font-extrabold ${myDebt > 0 ? 'text-rose-600' : 'text-slate-700'}">${fmtMoney(myDebt)}</div>
-              </div>
-              ${myDebt>0 ? `<button onclick="openDebtTransferModal()" class="px-4 py-3 rounded-2xl bg-slate-900 text-white text-xs font-bold">Registrar abono</button>` : ''}
-            </div>
+          <div class="family-page-heading">
+            <span class="family-eyebrow">${today} · Semana ${appState.weekVariant}</span>
+            <h2>Tus quehaceres de hoy</h2>
+            <p>Abre una tarea para ver sus pasos y enviar el resultado.</p>
           </div>
-
-          ${user.id!=='amisadai' ? renderPersonalPayments() : ''}
-          ${('Notification' in window && Notification.permission !== 'granted') ? `
-            <div class="bg-white rounded-2xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div>
-                <div class="font-bold text-slate-800">Alertas en este dispositivo</div>
-                <div class="text-slate-500">Actívalas para que te avise antes de vencer.</div>
-              </div>
-              <button type="button" onclick="requestNotificationPermission()" class="px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold">Activar alertas</button>
-            </div>` : ''}
 
           ${!beforeStart && soonTasks.length ? `
           <div class="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 text-xs text-amber-900 flex flex-col gap-1">
@@ -2715,19 +2697,6 @@
             </div>
             ${nextTask ? `<button type="button" onclick="openTaskDetail('${nextTask.id}')" class="w-full text-left mt-2 rounded-xl bg-teal-50 border border-teal-200 px-3 py-2.5 text-xs font-bold text-teal-900">Siguiente tarea · ${nextTask.title} · ${nextTask.dueTime}</button>` : ''}
           </div>` : ''}
-
-          ${user.id !== 'amisadai' ? `
-            <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div class="text-xs">
-                <div class="font-bold text-slate-800">Mi cuenta para transferencias</div>
-                ${myBank
-                  ? `<div class="text-slate-500 mt-0.5">${escapeHtml(myBank.bank)} · ${escapeHtml(myBank.clabe)} · ${escapeHtml(myBank.holder)}</div>`
-                  : `<div class="text-amber-700 mt-0.5">Aún no has guardado tu banco y CLABE/tarjeta.</div>`}
-              </div>
-              <button onclick="openBankAccountModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700">
-                ${myBank ? 'Editar cuenta' : 'Guardar cuenta'}
-              </button>
-            </div>` : ''}
 
           ${deserted ? `
             <div class="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-sm text-rose-900">
@@ -2850,7 +2819,8 @@
             </button>
           </div>
 
-          <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
+          ${renderMobileFamilyWeek(rows)}
+          <div class="family-week-table bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
             <div class="overflow-x-auto">
               <table class="w-full min-w-[780px] text-left text-xs">
                 <thead class="bg-slate-50 text-slate-600 uppercase text-[11px] border-b border-slate-200">
@@ -3877,11 +3847,12 @@
       else if (activeTab === 'juego') body = renderBoardGame();
       else if (activeTab === 'perfiles') body = renderProfiles();
       else if (activeTab === 'preferencias') body = renderPersonalSettings();
+      else if (activeTab === 'mi-perfil') body = renderMyFamilyProfile();
       else if (activeTab === 'libres') body = renderLibres();
       else if (activeTab === 'cambios') body = renderCambios();
       else if (activeTab === 'notifs') body = renderNotificaciones();
       else if (activeTab === 'admin' && isSupervisor(currentUserId)) body = renderAdmin();
-      root.innerHTML = `${renderHeader()}<main class="max-w-6xl w-full mx-auto px-4 py-6 flex-1">${body}</main>${renderModal()}`;
+      root.innerHTML = `${renderHeader()}<main class="family-content max-w-6xl w-full mx-auto px-4 py-6 flex-1">${body}</main>${renderModal()}`;
       const nav = document.getElementById('main-tabs');
       if (nav) {
         nav.scrollLeft = tabScroll;
