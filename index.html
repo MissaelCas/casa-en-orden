@@ -98,6 +98,7 @@
   <!-- Toasts -->
   <div id="toast-container" class="fixed bottom-4 right-4 left-4 sm:left-auto z-50 flex flex-col gap-2 pointer-events-none"></div>
 
+  <script src="ajustes.js"></script>
   <script>
     function sha256(ascii) {
       function rightRotate(value, amount) {
@@ -342,7 +343,7 @@
     let appState = null;
     let currentUserId = null;
     let activeTab = 'mi-hoy'; // 'mi-hoy' | 'diaria' | 'semanal' | 'libres' | 'cambios' | 'admin'
-    let adminSubTab = 'revision'; // 'revision' | 'balances' | 'horarios' | 'extras' | 'claves'
+    let adminSubTab = 'perfiles';
     let dailyFilterDay = null;
     let selectedLoginUserId = 'giovanni';
     let showPassword = false;
@@ -480,42 +481,20 @@
 
     const GRACE_PERIOD_MINUTES = 120; // 2 horas de tolerancia
 
+    function taskDueTimestamp(t) {
+      if (t.reopenedUntil) return Date.parse(t.reopenedUntil);
+      const [y,m,d] = getTaskDateISO(t.day,t.previousWeekStart).split("-").map(Number);
+      return new Date(y,m-1,d,0,parseTimeToMinutes(t.dueTime)).getTime()+GRACE_PERIOD_MINUTES*60000;
+    }
     function isTaskInGracePeriod(t) {
-      if (!t || t.status !== 'pending') return false;
-      const todayISO = toLocalISODate();
-      const startISO = (appState && appState.weekStartDate) || DEFAULT_START_DATE;
-      if (todayISO < startISO) return false;
-
-      const taskISO = getTaskDateISO(t.day, t.previousWeekStart);
-      if (taskISO !== todayISO) return false;
-
-      const now = new Date();
-      const nowMins = now.getHours() * 60 + now.getMinutes();
-      const dueMins = parseTimeToMinutes(t.dueTime);
-      return nowMins > dueMins && nowMins <= (dueMins + GRACE_PERIOD_MINUTES);
+      if (!t || t.status!=="pending" || t.reopenedUntil || isBeforeWeekStart()) return false;
+      const end=taskDueTimestamp(t);return Date.now()>end-GRACE_PERIOD_MINUTES*60000 && Date.now()<=end;
     }
-
-    function getGraceMinutesLeft(t) {
-      const now = new Date();
-      const nowMins = now.getHours() * 60 + now.getMinutes();
-      const dueMins = parseTimeToMinutes(t.dueTime);
-      return Math.max(0, (dueMins + GRACE_PERIOD_MINUTES) - nowMins);
-    }
-
+    function getGraceMinutesLeft(t) { return Math.max(0,Math.ceil((taskDueTimestamp(t)-Date.now())/60000)); }
     function isTaskOverdue(t) {
-      if (!t || t.status !== 'pending') return false;
-      const todayISO = toLocalISODate();
-      const startISO = (appState && appState.weekStartDate) || DEFAULT_START_DATE;
-      // Antes de la fecha de inicio NO se vence nada
-      if (todayISO < startISO) return false;
-
-      const taskISO = getTaskDateISO(t.day, t.previousWeekStart);
-      if (taskISO < todayISO) return true;
-      if (taskISO > todayISO) return false;
-
-      const now = new Date();
-      const nowMins = now.getHours() * 60 + now.getMinutes();
-      return nowMins > (parseTimeToMinutes(t.dueTime) + GRACE_PERIOD_MINUTES);
+      if (!t || t.status!=="pending") return false;
+      if (t.reopenedUntil) return Date.now()>Date.parse(t.reopenedUntil);
+      return !isBeforeWeekStart() && Date.now()>taskDueTimestamp(t);
     }
 
     function ensureStateShape(st) {
@@ -541,8 +520,19 @@
       }
       if (!st.profileLooks) st.profileLooks = {};
       if (!st.adminAdjustments) st.adminAdjustments = [];
+      if (!st.reactivationRequests) st.reactivationRequests = [];
+      if (!st.releaseRecords) st.releaseRecords = [];
+      if (!st.papaRotation) st.papaRotation = { anchor: "2026-12-25" };
+      if (!st.familyScheduleApplied && st.schedules) {
+        st.familyWorkPattern=true;
+        st.schedules.beto={...st.schedules.beto,m:false,t:true,n:true,note:'Trabaja por la mañana'};
+        st.schedules.claudia={...st.schedules.claudia,m:true,t:false,n:true,note:'Trabaja por la tarde'};
+        st.schedules.emmanuel={...st.schedules.emmanuel,m:true,t:false,n:false,note:'Trabaja por la tarde'};
+        st.familyScheduleApplied=true;
+      }
       if (!st.alertedEvents) st.alertedEvents = {};
       if (!st.pendingTransfers) st.pendingTransfers = [];
+      normalizePersonalPayments(st);
       if (!st.nextWeekPreview) st.nextWeekPreview = null;
       if (!st.seenPreviewBy) st.seenPreviewBy = {};
       if (!st.notifications) st.notifications = [];
@@ -936,6 +926,10 @@
     }
 
     function getPreferredSlot(schedules, pid, defaultSlot, defaultDue) {
+      if (defaultSlot==='Semanal') {
+        const minutes=parseTimeToMinutes(defaultDue), slot=minutes<720?'Mañana':minutes<1140?'Tarde':'Noche', av=schedules[pid]||{};
+        return {slot:defaultSlot,dueTime:isAvailable(schedules,pid,slot)?defaultDue:av.t?'5:00 PM':av.m?'11:00 AM':av.n?'9:00 PM':defaultDue};
+      }
       if (isAvailable(schedules, pid, defaultSlot)) return { slot: defaultSlot, dueTime: defaultDue };
       const s = schedules[pid] || {};
       if (s.n) return { slot: 'Noche', dueTime: '9:00 PM' };
@@ -944,7 +938,13 @@
       return { slot: defaultSlot, dueTime: defaultDue };
     }
 
-    function generateWeeklyTasks(weekVariant, schedules) {
+    function generateWeeklyTasks(weekVariant, schedules, weekStart=DEFAULT_START_DATE) {
+      const pickForDay=(day,pool,ignored,slot,loads,excluded=[],fallback=CORE_SIX,ignore=false,title='')=>{
+        const daily=schedulesForDay(schedules,day,weekStart);
+        const eligible=pool.filter(id=>countAvailableSlots(daily,id)>0);
+        const candidates=eligible.length?eligible:pool;
+        return pickBest(candidates,daily,slot,loads,excluded,candidates,ignore||!candidates.some(id=>isAvailable(daily,id,slot)),title);
+      };
       const tasks = [];
       const loads = {};
       FAMILY.forEach(p => {
@@ -985,17 +985,17 @@
         const offset = (idx + weekVariant) % CORE_SIX.length;
         const rot = [...CORE_SIX.slice(offset), ...CORE_SIX.slice(0, offset)];
 
-        const mOwner = pickBest(rot, schedules, 'Mañana', loads, used);
+        const mOwner = pickForDay(day, rot, schedules, 'Mañana', loads, used);
         used.push(mOwner);
         add(day, 'Mañana', '10:00 AM', 'Trastes grandes', mOwner);
 
-        const tOwner = (day === 'Domingo' && isAvailable(schedules, 'papa', 'Tarde'))
+        const tOwner = (day === 'Domingo' && isAvailable(schedulesForDay(schedules,day,weekStart), 'papa', 'Tarde'))
           ? 'papa'
-          : pickBest(rot, schedules, 'Tarde', loads, used);
+          : pickForDay(day, rot, schedules, 'Tarde', loads, used);
         used.push(tOwner);
         add(day, 'Tarde', '4:30 PM', 'Trastes grandes', tOwner);
 
-        const nOwner = pickBest(rot, schedules, 'Noche', loads, used);
+        const nOwner = pickForDay(day, rot, schedules, 'Noche', loads, used);
         used.push(nOwner);
         add(day, 'Noche', '9:30 PM', 'Trastes grandes', nOwner);
       });
@@ -1004,12 +1004,12 @@
       DAYS.forEach((day, idx) => {
         const offset = (idx + weekVariant) % CAT_CARE.length;
         const catRot = [...CAT_CARE.slice(offset), ...CAT_CARE.slice(0, offset)];
-        const mCat = (day === 'Domingo' && isAvailable(schedules, 'papa', 'Mañana'))
+        const mCat = (day === 'Domingo' && isAvailable(schedulesForDay(schedules,day,weekStart), 'papa', 'Mañana'))
           ? 'papa'
-          : pickBest(catRot, schedules, 'Mañana', loads, [], CORE_SIX);
+          : pickForDay(day, catRot, schedules, 'Mañana', loads, [], CORE_SIX);
         add(day, 'Mañana', '9:00 AM', 'Arena de gatos', mCat);
 
-        const nCat = pickBest(catRot, schedules, 'Noche', loads, [mCat], CORE_SIX);
+        const nCat = pickForDay(day, catRot, schedules, 'Noche', loads, [mCat], CORE_SIX);
         add(day, 'Noche', '9:00 PM', 'Arena de gatos', nCat);
       });
 
@@ -1018,8 +1018,8 @@
         if (day === 'Domingo') return;
         const offset = (idx + weekVariant) % CORE_SIX.length;
         const rot = [...CORE_SIX.slice(offset), ...CORE_SIX.slice(0, offset)];
-        const owner = pickBest(rot, schedules, 'Mañana', loads, [], CORE_SIX, true);
-        const { slot, dueTime } = getPreferredSlot(schedules, owner, 'Mañana', '11:30 AM');
+        const owner = pickForDay(day, rot, schedules, 'Mañana', loads, [], CORE_SIX, true);
+        const { slot, dueTime } = getPreferredSlot(schedulesForDay(schedules,day,weekStart), owner, 'Mañana', '11:30 AM');
         add(day, slot, dueTime, 'Barrer', owner);
       });
 
@@ -1027,8 +1027,8 @@
       DAYS.forEach((day, idx) => {
         const offset = (idx + weekVariant + 1) % CORE_SIX.length;
         const rot = [...CORE_SIX.slice(offset), ...CORE_SIX.slice(0, offset)];
-        const owner = pickBest(rot, schedules, 'Tarde', loads, [], CORE_SIX, true, 'Sala y comedor');
-        const { slot, dueTime } = getPreferredSlot(schedules, owner, 'Tarde', '5:30 PM');
+        const owner = pickForDay(day, rot, schedules, 'Tarde', loads, [], CORE_SIX, true, 'Sala y comedor');
+        const { slot, dueTime } = getPreferredSlot(schedulesForDay(schedules,day,weekStart), owner, 'Tarde', '5:30 PM');
         add(day, slot, dueTime, 'Sala y comedor', owner);
       });
 
@@ -1036,8 +1036,8 @@
       DAYS.forEach((day, idx) => {
         const offset = (idx + weekVariant) % BATH_SHARED.length;
         const bRot = [...BATH_SHARED.slice(offset), ...BATH_SHARED.slice(0, offset)];
-        const owner = pickBest(bRot, schedules, 'Mañana', loads, [], CORE_SIX, true);
-        const { slot, dueTime } = getPreferredSlot(schedules, owner, 'Mañana', '11:00 AM');
+        const owner = pickForDay(day, bRot, schedules, 'Mañana', loads, [], CORE_SIX, true);
+        const { slot, dueTime } = getPreferredSlot(schedulesForDay(schedules,day,weekStart), owner, 'Mañana', '11:00 AM');
         add(day, slot, dueTime, 'Baño diario', owner);
       });
 
@@ -1062,7 +1062,7 @@
       add('Miércoles', 'Semanal', '6:00 PM', 'Trapear', 'beto');
       add('Sábado', 'Semanal', '6:00 PM', 'Trapear', 'joshua');
       ['Lunes', 'Jueves', 'Domingo'].forEach(day => {
-        const owner = pickBest(CORE_SIX, schedules, 'Semanal', loads, [], CORE_SIX, true);
+        const owner = pickForDay(day, CORE_SIX, schedules, 'Semanal', loads, [], CORE_SIX, true);
         add(day, 'Semanal', '5:00 PM', 'Lavar ropa', owner);
       });
       add('Miércoles', 'Semanal', '8:00 PM', 'Lavar ropa', 'claudia', { description: 'Ropa de Beto, Claudia y Amisadai.' });
@@ -1083,9 +1083,9 @@
 
       appState.tasks.forEach(t => {
         const dayIdx = DAYS.indexOf(t.day);
-        const isPast = dayIdx !== -1 && dayIdx < todayIdx;
+        const isPast = !!t.previousWeekStart || getTaskDateISO(t.day)<toLocalISODate();
         const isLocked = ['completed', 'review', 'overdue', 'failed_pool', 'open_pool', 'swap_pending', 'excused'].includes(t.status);
-        if (isPast || isLocked || t.isExtra || t.fromDeserterId) {
+        if (isPast || isLocked || t.isExtra || t.fromDeserterId || t.reopenedUntil || t.manualAdjustment) {
           protectedTasks.push(t);
         } else {
           toRecalc.push(t);
@@ -1113,9 +1113,12 @@
           .filter(x => x.day === t.day && x.title === 'Trastes grandes' && t.title === 'Trastes grandes' && x.assigneeId)
           .map(x => x.assigneeId);
 
-        const nextOwner = pickBest(pool, newSchedules, t.slot, loads, usedSameDay, CORE_SIX);
+        const daily=schedulesForDay(newSchedules,t.day,appState.weekStartDate);
+        const eligible=pool.filter(id=>countAvailableSlots(daily,id)>0 && (id!=="joshua" || (TASK_WEIGHTS[t.title]||2)<3));
+        const candidates=eligible.length?eligible:pool;
+        const nextOwner=pickBest(candidates,daily,t.slot,loads,usedSameDay,candidates,!candidates.some(id=>isAvailable(daily,id,t.slot)),t.title);
         if (nextOwner !== t.assigneeId) moved++;
-        return { ...t, assigneeId: nextOwner, originalOwnerId: nextOwner };
+        return { ...t, ...getPreferredSlot(daily,nextOwner,t.slot,t.dueTime), assigneeId: nextOwner, originalOwnerId: nextOwner };
       });
 
       appState.tasks = [...protectedTasks, ...updated];
@@ -1150,7 +1153,7 @@
     }
 
     function getUnpaidObligations(pid) {
-      return appState.obligations.filter(o => o.debtorId === pid && obligationRemaining(o) > 0.005);
+      return appState.obligations.filter(o => o.debtorId === pid && o.beneficiaryId !== pid && obligationRemaining(o) > 0.005);
     }
 
     function obligationRemaining(o) {
@@ -1175,7 +1178,7 @@
 
     function getTaskCost(pid) {
       if (!pid) return 25;
-      const total = appState.tasks.filter(t => (t.assigneeId === pid || t.originalOwnerId === pid) && !t.fromDeserterId).length;
+      const total = appState.tasks.filter(t => !t.previousWeekStart && (t.assigneeId === pid || t.originalOwnerId === pid) && !t.fromDeserterId).length;
       if (total <= 0) return 25;
       return wholeAmount(BASE_POOL / total);
     }
@@ -1186,7 +1189,7 @@
      */
     function createDebtWithAutoOffset(debtorId, beneficiaryId, amount, reason, taskTitle = '', taskId = null) {
       const totalAmt = wholeAmount(amount);
-      if (totalAmt <= 0) return { paidFromBalance: 0, remaining: 0 };
+      if (totalAmt <= 0 || debtorId === beneficiaryId) return { paidFromBalance: 0, remaining: 0 };
 
       const availBalance = getBalance(debtorId);
       const autoOffset = Math.min(availBalance, totalAmt);
@@ -1218,48 +1221,7 @@
         addMovement(debtorId, 'debt', remaining, `Deuda generada: ${reason}`, beneficiaryId);
       }
 
-      return { paidFromBalance: autoOffset, remaining };
-    }
-
-    /**
-     * Distribuye un pago (efectivo o transferencia) proporcionalmente
-     * entre todos los benefactores pendientes de un deudor.
-     */
-    function applyPaymentDistribution(debtorId, amountPaid, method, proof = null) {
-      const pending = getUnpaidObligations(debtorId);
-      const totalDebt = getPersonDebtUnpaid(debtorId);
-      const payAmt = Math.min(totalDebt, wholeAmount(amountPaid));
-      if (payAmt <= 0 || !pending.length) return [];
-
-      let leftToDistribute = payAmt;
-      let remainingTotal = pending.reduce((sum, o) => sum + obligationRemaining(o), 0);
-      const distributed = [];
-
-      pending.forEach((o, idx) => {
-        if (leftToDistribute <= 0) return;
-        const rem = obligationRemaining(o);
-        const isLast = idx === pending.length - 1;
-        const share = isLast
-          ? Math.min(wholeAmount(rem), leftToDistribute)
-          : Math.min(wholeAmount(rem), leftToDistribute, Math.floor(leftToDistribute * rem / remainingTotal));
-        remainingTotal -= rem;
-
-        if (share <= 0) return;
-        o.paid = Number(o.paid) + share;
-        leftToDistribute = Math.max(0, leftToDistribute - share);
-
-        appState.balances[o.beneficiaryId] = getBalance(o.beneficiaryId) + share;
-        distributed.push({ beneficiaryId: o.beneficiaryId, amount: share });
-
-        const labelMethod = method === 'transfer' ? 'Transferencia' : 'Efectivo';
-        addMovement(o.beneficiaryId, 'earning', share, `Pago (${labelMethod}) recibido de ${getPersonName(debtorId)}`, debtorId, proof);
-      });
-
-      const mvType = method === 'transfer' ? 'transfer_pay' : 'cash_pay';
-      const labelMethod = method === 'transfer' ? 'transferencia' : 'efectivo';
-      addMovement(debtorId, mvType, -payAmt, `Abono con ${labelMethod} aplicado a ${distributed.length} benefactor(es)`, null, proof);
-
-      return distributed;
+      return { paidFromBalance: autoOffset, remaining, obligationId: obl.id };
     }
 
     /**
@@ -1292,7 +1254,7 @@
           });
           changed++;
         } else if (t.assigneeId) {
-          const charge = getTaskCost(t.assigneeId);
+          const charge = t.reopenedUntil && t.reactivationCharge != null ? wholeAmount(t.reactivationCharge) : getTaskCost(t.assigneeId);
           t.status = 'overdue';
           recordBoardSetback(t);
           const res = createDebtWithAutoOffset(
@@ -1336,7 +1298,7 @@
       return ensureStateShape({
         weekVariant,
         weekStartDate: startDateISO,
-        tasks: generateWeeklyTasks(weekVariant, schedules),
+        tasks: generateWeeklyTasks(weekVariant, schedules, startDateISO),
         swaps: [],
         balances,
         obligations: [],
@@ -1387,7 +1349,7 @@
           weekVariant: nextVariant,
           startDate: nextStartISO,
           publishedAt: nowStamp(),
-          tasks: generateWeeklyTasks(nextVariant, sched)
+          tasks: generateWeeklyTasks(nextVariant, sched, nextStartISO)
         };
         appState.seenPreviewBy = {};
         addNotification('all', 'schedule', `Nuevo horario Semana ${nextVariant}`, `Ya se actualizaron los quehaceres para iniciar el ${formatShortDate(nextStartISO)}.`);
@@ -1425,10 +1387,10 @@
       const preview = appState.nextWeekPreview;
       const tasks = preview && preview.startDate === nextStart && Array.isArray(preview.tasks)
         ? preview.tasks
-        : generateWeeklyTasks(nextVariant, schedules);
+        : generateWeeklyTasks(nextVariant, schedules, nextStart);
       // La fecha distingue tareas aunque vuelva a tocar la misma semana del ciclo.
       const unresolved = appState.tasks
-        .filter(t => ['review', 'swap_pending', 'open_pool'].includes(t.status))
+        .filter(t => ['review', 'swap_pending', 'open_pool', 'overdue'].includes(t.status) || (t.status === 'pending' && t.reopenedUntil))
         .map(t => ({ ...t, previousWeekStart: t.previousWeekStart || start }));
       appState.tasks = [...tasks.map((task, i) => ({ ...task, id: `t-${nextStart}-${i + 1}` })), ...unresolved];
       appState.weekStartDate = nextStart;
@@ -1476,7 +1438,7 @@
     // 6. COMPONENTES VISUALES REUTILIZABLES
     // =========================================================================
     function hasDesertedThisWeek(pid) {
-      return appState.deserters.some(d => d.personId === pid && d.weekVariant === appState.weekVariant);
+      return appState.deserters.some(d => d.personId === pid && !d.reversed && (d.weekStart ? d.weekStart === appState.weekStartDate : d.weekVariant === appState.weekVariant));
     }
 
     function renderAnimatedLogo(size = 44, interactive = true) {
@@ -1704,6 +1666,8 @@
         activeTab = 'cambios';
       } else if (type === 'pool') {
         activeTab = 'libres';
+      } else if (type === 'payment') {
+        activeTab = 'mi-hoy';
       } else if (type === 'balance') {
         activeTab = isSupervisor(currentUserId) ? 'admin' : 'mi-hoy';
         if (activeTab === 'admin') adminSubTab = 'balances';
@@ -1715,7 +1679,8 @@
 
       render();
 
-      if (taskId && !['game', 'profile', 'swap', 'pool', 'balance'].includes(type) && appState.tasks.some(t => t.id === taskId)) {
+      if (type === 'payment') document.getElementById('personal-payments')?.scrollIntoView({ behavior: 'smooth' });
+      if (taskId && !['game', 'profile', 'swap', 'pool', 'balance', 'payment'].includes(type) && appState.tasks.some(t => t.id === taskId)) {
         openTaskDetail(taskId);
       }
     };
@@ -1753,7 +1718,7 @@
         weekVariant: nextVariant,
         startDate: nextStartISO,
         publishedAt: nowStamp(),
-        tasks: generateWeeklyTasks(nextVariant, sched)
+        tasks: generateWeeklyTasks(nextVariant, sched, nextStartISO)
       };
       appState.seenPreviewBy = {};
       addNotification(
@@ -1839,54 +1804,16 @@
       render();
     };
 
-    window.submitDebtTransfer = () => {
-      const pid = currentUserId;
-      const totalDebt = getPersonDebtUnpaid(pid);
-      if (totalDebt <= 0) return closeModal();
-      if (!tempPhoto) return showToast('Sube el comprobante antes de continuar.', 'warning');
-      appState.pendingTransfers.unshift({
-        id: 'tr-' + Date.now(),
-        debtorId: pid,
-        amount: totalDebt,
-        proof: tempPhoto,
-        status: 'pending',
-        createdAt: nowStamp()
-      });
-      tempPhoto = null;
-      modal = null;
-      safeSave();
-      render();
-      showToast('Comprobante enviado. Falta que lo confirmen.');
-    };
-
-    // Admin aprueba o rechaza comprobante de deuda
-    window.adminApproveTransfer = (trId) => {
-      const tr = appState.pendingTransfers.find(x => x.id === trId);
-      if (!tr || tr.status !== 'pending') return;
-      tr.status = 'approved';
-      applyPaymentDistribution(tr.debtorId, tr.amount, 'transfer', tr.proof);
-      safeSave();
-      render();
-      showToast(`Pago de ${getPersonName(tr.debtorId)} confirmado.`);
-    };
-
-    window.adminRejectTransfer = (trId) => {
-      const tr = appState.pendingTransfers.find(x => x.id === trId);
-      if (!tr) return;
-      tr.status = 'rejected';
-      safeSave();
-      render();
-      showToast('El comprobante no se aprobó. Revisa los datos antes de volver a enviarlo.', 'warning');
-    };
-
     // Admin: pagar balance del sábado (requiere comprobante antes de "Ya transferí")
     window.openAdminPayoutModal = (pid) => {
+      if (!isSupervisor(currentUserId) || pid===currentUserId) return showToast("Otro supervisor debe registrar tu retiro.","warning");
       tempPhoto = null;
       modal = { type: 'admin-payout', data: { pid } };
       render();
     };
 
     window.confirmAdminPayout = (pid) => {
+      if (!isSupervisor(currentUserId) || pid===currentUserId) return;
       const avail = getBalance(pid);
       if (avail <= 0) return closeModal();
       if (!tempPhoto) return showToast('Sube el comprobante antes de marcar Ya transferí.', 'warning');
@@ -1969,12 +1896,12 @@
 
     window.confirmTaskWithPhoto = (taskId) => {
       const t = appState.tasks.find(x => x.id === taskId);
-      if (!t || t.status !== 'pending' || !tempPhoto || !(t.checklist || []).every((_, i) => !!tempChecks[i])) return;
+      if (!t || t.status !== 'pending' || isTaskOverdue(t) || !tempPhoto || !(t.checklist || []).every((_, i) => !!tempChecks[i])) return;
       t.status = 'review';
       t.photo = tempPhoto;
       const taskDate = getTaskDateISO(t.day, t.previousWeekStart);
       const now = new Date();
-      t.submittedOnTime = taskDate > toLocalISODate(now) ||
+      t.submittedOnTime = t.reopenedUntil ? now.getTime() <= Date.parse(t.reopenedUntil) : taskDate > toLocalISODate(now) ||
         (taskDate === toLocalISODate(now) && now.getHours() * 60 + now.getMinutes() <= parseTimeToMinutes(t.dueTime));
       t.completedAt = nowStamp();
       t.rejectReason = null;
@@ -1985,57 +1912,22 @@
     };
 
     // DESERCIÓN PROPORCIONAL EXACTA + AUTO-DESCUENTO DE BALANCE
-    window.openDesertModal = () => { modal = { type: 'desert', data: {} }; render(); };
+    window.openDesertModal = () => { if (currentUserId==='mama') return showToast('Esta opción no aplica a Mamá.','info'); modal = { type: 'desert', data: {} }; render(); };
 
     window.confirmDesertWeek = () => {
-      const pid = currentUserId;
-      if (!pid || pid === 'amisadai' || hasDesertedThisWeek(pid)) { closeModal(); return; }
-
-      const allMine = appState.tasks.filter(t => (t.assigneeId === pid || t.originalOwnerId === pid) && !t.fromDeserterId);
-      const totalCount = allMine.length || 1;
-      const unitValue = wholeAmount(BASE_POOL / totalCount);
-      const pendingMine = appState.tasks.filter(t => t.assigneeId === pid && t.status === 'pending' && !t.fromDeserterId);
-      const pendingCount = pendingMine.length;
-      const debtAmount = wholeAmount(pendingCount * unitValue);
-
-      appState.deserters.push({
-        personId: pid,
-        weekVariant: appState.weekVariant,
-        totalTasks: totalCount,
-        pendingCount,
-        unitValue,
-        debtAmount,
-        date: nowStamp()
+      const pid=currentUserId;
+      if (!pid || ['amisadai','mama'].includes(pid) || hasDesertedThisWeek(pid)) { closeModal(); return; }
+      const summary=weeklyReleaseSummary(pid), pending=summary.pending;
+      if (!pending.length) { closeModal(); return showToast('Sin tareas pendientes.','info'); }
+      const groupId='week-rel-'+Date.now()+'-'+pid;
+      appState.deserters.push({id:groupId,weekStart:appState.weekStartDate,personId:pid,weekVariant:appState.weekVariant,totalTasks:summary.total,pendingCount:pending.length,unitValue:summary.unit,debtAmount:summary.debt,date:nowStamp()});
+      const res=createDebtWithAutoOffset(pid,'mama',summary.debt,'Deserción semanal ('+pending.length+' de '+summary.total+' pendientes)');
+      pending.forEach(t=>{
+        appState.releaseRecords.unshift({id:'rel-'+Date.now()+'-'+t.id,taskId:t.id,personId:pid,obligationId:res.obligationId,amount:summary.unit,kind:'week',groupId,status:'released',weekStart:appState.weekStartDate,createdAt:new Date().toISOString()});
+        t.fromDeserterId=pid;t.assigneeId=null;t.status='open_pool';t.bountyAmount=summary.unit;t.reopenedUntil=null;
       });
-
-      let offsetMsg = '';
-      if (debtAmount > 0) {
-        const res = createDebtWithAutoOffset(
-          pid,
-          'mama',
-          debtAmount,
-          `Deserción semanal (${pendingCount} de ${totalCount} pendientes)`
-        );
-        if (res.paidFromBalance > 0) {
-          offsetMsg = ` Se descontaron ${fmtMoney(res.paidFromBalance)} de tu balance.`;
-        }
-      }
-
-      pendingMine.forEach(t => {
-        t.fromDeserterId = pid;
-        t.assigneeId = null;
-        t.status = 'open_pool';
-        t.bountyAmount = unitValue;
-      });
-
-      if (pendingCount > 0) {
-        addNotification('all', 'pool', 'Tareas sin reclamar', `${getPersonName(pid)} dejó ${pendingCount} tarea(s) en Libres (+${fmtMoney(unitValue)} c/u).`);
-      }
-
-      modal = null;
-      safeSave();
-      render();
-      showToast(`Desertaste esta semana (${fmtMoney(debtAmount)}).${offsetMsg}`, 'warning');
+      addNotification('all','pool','Tareas libres',getPersonName(pid)+' liberó '+pending.length+' tarea(s).');
+      modal=null;safeSave();render();showToast('Semana liberada. Cargo registrado.','warning');
     };
 
     window.claimPoolTask = (taskId) => {
@@ -2049,6 +1941,7 @@
       if (currentUserId === t.fromDeserterId) return showToast('No puedes tomar tu propia tarea desertada.', 'warning');
       t.assigneeId = currentUserId;
       t.status = 'pending';
+      t.reopenedUntil = new Date(Math.max(Date.now()+7200000,taskDueTimestamp(t))).toISOString();
       addNotification('all', 'pool', 'Tarea reclamada', `${getPersonName(currentUserId)} reclamó "${t.title}" (${DAY_SHORT[t.day]} · ${t.dueTime}). Ya no está disponible.`, t.id);
       modal = null;
       safeSave();
@@ -2167,6 +2060,7 @@
     };
 
     window.adminApprovePhoto = (taskId) => {
+      if (!isSupervisor(currentUserId)) return;
       const t = appState.tasks.find(x => x.id === taskId);
       if (!t || t.status !== 'review') return;
       t.status = 'completed';
@@ -2180,6 +2074,7 @@
         showToast('¡Foto aprobada! Un quehacer menos.');
       }
       addNotification(t.assigneeId, 'photo', 'Foto aprobada', `Se aprobó tu tarea "${t.title}".`, t.id);
+      if (modal?.type === 'detail') modal = null;
       safeSave();
       render();
     };
@@ -2202,24 +2097,10 @@
       showToast('La foto necesita otra vuelta. La tarea volvió a pendientes.', 'warning');
     };
 
-    window.adminSubmitCashPayment = (e, debtorId) => {
-      e.preventDefault();
-      const totalDebt = getPersonDebtUnpaid(debtorId);
-      const amt = parseFloat(document.getElementById(`cash-amt-${debtorId}`).value);
-      const method = document.getElementById(`cash-method-${debtorId}`).value;
-      if (isNaN(amt) || amt <= 0) return showToast('Ingresa un monto mayor a 0.', 'warning');
-      if (amt > totalDebt) return showToast(`Máximo pendiente: ${fmtMoney(totalDebt)}.`, 'warning');
-
-      const dist = applyPaymentDistribution(debtorId, amt, method);
-      safeSave();
-      render();
-      const summary = dist.map(d => `${getPersonName(d.beneficiaryId)} (+${fmtMoney(d.amount)})`).join(', ');
-      showToast(`Abono aplicado: ${summary}`);
-    };
-
     window.adminSubmitWithdrawal = (e) => {
       e.preventDefault();
       const pid = document.getElementById('wd-person').value;
+      if (!isSupervisor(currentUserId) || pid===currentUserId) return showToast('Otro supervisor debe registrar tu retiro.','warning');
       const amt = wholeAmount(document.getElementById('wd-amount').value);
       const note = document.getElementById('wd-note').value.trim() || 'Retiro de saldo en efectivo';
       const avail = getBalance(pid);
@@ -2249,7 +2130,7 @@
       if (mode === 'next-week') {
         appState.nextWeekSchedules = newSchedules;
         if (appState.nextWeekPreview && appState.nextWeekPreview.startDate === addDaysISO(appState.weekStartDate, 7)) {
-          appState.nextWeekPreview.tasks = generateWeeklyTasks(appState.nextWeekPreview.weekVariant, newSchedules);
+          appState.nextWeekPreview.tasks = generateWeeklyTasks(appState.nextWeekPreview.weekVariant, newSchedules, appState.nextWeekPreview.startDate);
           appState.nextWeekPreview.publishedAt = nowStamp();
           appState.seenPreviewBy = {};
         }
@@ -2644,8 +2525,8 @@
       const pendingSwaps = appState.swaps.filter(s => s.toUserId === user.id && s.status === 'pending').length;
       const openPoolCount = appState.tasks.filter(t => t.status === 'open_pool').length;
       const pendingReviews = isSupervisor(user.id) ? appState.tasks.filter(t => t.status === 'review').length : 0;
-      const pendingTrCount = isSupervisor(user.id) ? appState.pendingTransfers.filter(x => x.status === 'pending').length : 0;
-      const adminAlerts = pendingReviews + pendingTrCount;
+      const incomingPayments = appState.pendingTransfers.filter(x => x.status === 'pending' && x.beneficiaryId === user.id && x.debtorId !== user.id).length;
+      const adminAlerts = pendingReviews + appState.reactivationRequests.filter(x => x.status === 'pending').length;
 
       const unreadNotifs = getUnreadNotificationsCount(user.id);
       const todayPending = appState.tasks.filter(t => !t.previousWeekStart && t.assigneeId === user.id && t.day === getTodayName() && t.status === 'pending').length;
@@ -2675,6 +2556,7 @@
             <div class="flex items-center gap-2">
               <button id="sync-indicator" type="button" onclick="openSyncDetails()" class="rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${syncStatus === 'synced' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">${({ connecting: 'Conectando', synced: 'Al día', saving: 'Guardando', offline: 'Sin conexión', conflict: 'Revisar cambios', error: 'Guardado pendiente' })[syncStatus]}</button>
               <span id="live-clock" class="hidden sm:inline-block px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-semibold text-slate-500 tabular-nums">--:--</span>
+              ${incomingPayments ? `<button onclick="openMyPayments()" class="bg-amber-100 text-amber-900 rounded-xl px-2.5 py-2 text-xs font-bold">Pagos (${incomingPayments})</button>` : ''}
               <button type="button" onclick="setTab('notifs')" title="Notificaciones" class="relative p-2 rounded-xl transition ${activeTab === 'notifs' ? 'bg-slate-900 text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'}">
                 <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
@@ -2743,7 +2625,7 @@
       // Antes de la fecha de inicio NO se muestran tareas del día. Ya iniciada, se ocultan vencidas/perdidas.
       const mine = beforeStart
         ? []
-        : appState.tasks.filter(t => !t.previousWeekStart && t.assigneeId === user.id && t.day === today && !['overdue', 'failed_pool', 'excused'].includes(t.status));
+        : appState.tasks.filter(t => (!t.previousWeekStart || t.reopenedUntil) && t.assigneeId === user.id && (t.day === today || (t.reopenedUntil && t.status === 'pending')) && !['overdue', 'failed_pool', 'excused'].includes(t.status));
       const isParent = user.id === 'beto' || user.id === 'claudia';
       const ami = (beforeStart || !isParent)
         ? []
@@ -2752,7 +2634,6 @@
       const myDebt = getPersonDebtUnpaid(user.id);
       const myBank = appState.bankAccounts[user.id];
       const deserted = hasDesertedThisWeek(user.id);
-      const myPendingTr = appState.pendingTransfers.some(x => x.debtorId === user.id && x.status === 'pending');
       const preview = appState.nextWeekPreview;
       const previewMyTasks = preview ? preview.tasks.filter(t => t.assigneeId === user.id) : [];
       // El aviso desaparece si el usuario dio "Entendido" O si ya empezó esa semana
@@ -2790,14 +2671,11 @@
                 <div class="text-[10px] uppercase font-bold text-slate-500">Mi deuda</div>
                 <div class="text-lg font-extrabold ${myDebt > 0 ? 'text-rose-600' : 'text-slate-700'}">${fmtMoney(myDebt)}</div>
               </div>
-              ${myDebt > 0 ? (myPendingTr
-                ? `<span class="px-3.5 py-2.5 rounded-2xl bg-cyan-50 border border-cyan-200 text-cyan-800 text-xs font-bold">Pago en revisión</span>`
-                : `<button onclick="openDebtTransferModal()" class="px-4 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition">
-                    Pagar deuda
-                  </button>`) : ''}
+              ${myDebt>0 ? `<button onclick="openDebtTransferModal()" class="px-4 py-3 rounded-2xl bg-slate-900 text-white text-xs font-bold">Registrar abono</button>` : ''}
             </div>
           </div>
 
+          ${user.id!=='amisadai' ? renderPersonalPayments() : ''}
           ${('Notification' in window && Notification.permission !== 'granted') ? `
             <div class="bg-white rounded-2xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
@@ -3080,6 +2958,8 @@
       return `
         <div class="space-y-6 max-w-3xl animate-pop">
           <div class="space-y-3">
+            ${renderReactivationRequests(false)}
+            ${appState.tasks.some(t=>t.assigneeId===currentUserId && t.status==='overdue' && !t.fromDeserterId) ? `<section class='space-y-2'><h3 class='font-bold'>Tareas vencidas</h3>${appState.tasks.filter(t=>t.assigneeId===currentUserId && t.status==='overdue' && !t.fromDeserterId).map(t=>renderTaskCard(t)).join('')}</section>` : ''}
             <h2 class="text-lg font-extrabold text-slate-900">Solicitudes recibidas (${incoming.length})</h2>
             ${incoming.length === 0
               ? `<div class="bg-white rounded-2xl border border-slate-200 p-5 text-sm text-slate-500">No tienes solicitudes de cambio pendientes.</div>`
@@ -3178,6 +3058,7 @@
 
     function renderAdmin() {
       const subTabs = [
+        { id: 'perfiles', label: 'Perfiles' },
         { id: 'revision', label: 'Revisión de fotos' },
         { id: 'balances', label: 'Balances y Pagos' },
         { id: 'horarios', label: 'Horarios y Recálculo' },
@@ -3188,7 +3069,9 @@
 
       let content = '';
 
-      if (adminSubTab === 'revision') {
+      if (adminSubTab === 'perfiles') {
+        content = renderAdminProfiles();
+      } else if (adminSubTab === 'revision') {
         const reviews = appState.tasks.filter(t => t.status === 'review');
         content = reviews.length === 0
           ? `<div class="bg-white rounded-3xl border border-slate-200 p-8 text-center text-sm text-slate-500">No hay fotos pendientes de revisión.</div>`
@@ -3214,35 +3097,11 @@
             </div>`;
       } else if (adminSubTab === 'balances') {
         const debtors = FAMILY.filter(p => getPersonDebtUnpaid(p.id) > 0);
-        const saturdayPayees = FAMILY.filter(p => p.id !== 'amisadai' && getBalance(p.id) > 0);
+        const saturdayPayees = FAMILY.filter(p => p.id !== 'amisadai' && p.id !== currentUserId && getBalance(p.id) > 0);
         const pendingTransfers = appState.pendingTransfers.filter(x => x.status === 'pending');
 
         content = `
           <div class="space-y-5">
-            ${pendingTransfers.length ? `
-              <div class="bg-cyan-50 rounded-3xl border border-cyan-200 overflow-hidden">
-                <div class="p-4 border-b border-cyan-200 font-bold text-sm text-cyan-900">
-                  Comprobantes de deuda por confirmar (${pendingTransfers.length})
-                </div>
-                <div class="divide-y divide-cyan-100">
-                  ${pendingTransfers.map(tr => `
-                    <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                      <div class="flex items-center gap-3">
-                        <img src="${tr.proof}" onclick="viewProofModal('${tr.proof}', 'Comprobante de ${getPersonName(tr.debtorId)}')" class="w-14 h-14 object-cover rounded-xl border border-cyan-200 cursor-pointer" />
-                        <div>
-                          <div class="flex items-center gap-2">${personPill(tr.debtorId)} <strong class="text-slate-900">${fmtMoney(tr.amount)}</strong></div>
-                          <div class="text-[11px] text-slate-500 mt-0.5">${tr.createdAt}</div>
-                        </div>
-                      </div>
-                      <div class="flex gap-2">
-                        <button onclick="adminApproveTransfer('${tr.id}')" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-bold">Marcar pagado</button>
-                        <button onclick="adminRejectTransfer('${tr.id}')" class="px-3.5 py-2 rounded-xl bg-white border border-rose-200 text-rose-700 font-bold">Rechazar</button>
-                      </div>
-                    </div>
-                  `).join('')}
-                </div>
-              </div>` : ''}
-
             <!-- Pagos pendientes del sábado -->
             <div class="bg-white rounded-3xl border border-amber-200 overflow-hidden">
               <div class="p-4 border-b border-amber-100 bg-amber-50/60 flex items-center justify-between">
@@ -3304,42 +3163,13 @@
               </div>
             </div>
 
-            <!-- Registrar pago en efectivo o transferencia (parcial o total) -->
-            <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden">
-              <div class="p-4 border-b border-slate-100 font-bold text-sm text-slate-900">Registrar pago recibido (Efectivo o Transferencia)</div>
-              ${debtors.length === 0
-                ? `<div class="p-6 text-center text-xs text-slate-500">Nadie tiene deudas pendientes en este momento.</div>`
-                : `<div class="divide-y divide-slate-100">
-                    ${debtors.map(p => {
-                      const total = getPersonDebtUnpaid(p.id);
-                      const bd = getDebtBreakdownByBeneficiary(p.id);
-                      const bdTxt = Object.entries(bd).map(([bid, amt]) => `${getPersonName(bid)}: ${fmtMoney(amt)}`).join(' · ');
-                      return `
-                        <form onsubmit="adminSubmitCashPayment(event, '${p.id}')" class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                          <div>
-                            <div class="flex items-center gap-2">${personPill(p.id)} <strong class="text-rose-600">Debe ${fmtMoney(total)}</strong></div>
-                            <div class="text-[11px] text-slate-500 mt-1">Benefactores: ${bdTxt}</div>
-                          </div>
-                          <div class="flex flex-wrap items-center gap-2">
-                            <input id="cash-amt-${p.id}" type="number" step="1" min="1" max="${total}" placeholder="Monto" class="w-24 px-2.5 py-2 rounded-xl border border-slate-300" required />
-                            <select id="cash-method-${p.id}" class="px-2.5 py-2 rounded-xl border border-slate-300 bg-white">
-                              <option value="cash">Efectivo</option>
-                              <option value="transfer">Transferencia</option>
-                            </select>
-                            <button type="submit" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Aplicar pago</button>
-                          </div>
-                        </form>`;
-                    }).join('')}
-                  </div>`
-              }
-            </div>
-
+            <p class="text-xs text-slate-600">Cada destinatario confirma sus pagos desde Mis pagos y deudas.</p>
             <!-- Registrar retiro de balance -->
             <div class="bg-white rounded-3xl border border-slate-200 p-4 space-y-3">
               <div class="font-bold text-sm text-slate-900">Registrar retiro de balance</div>
               <form onsubmit="adminSubmitWithdrawal(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
                 <select id="wd-person" class="px-3 py-2.5 rounded-xl border border-slate-300 bg-white">
-                  ${FAMILY.filter(p => p.id !== 'amisadai').map(p => `<option value="${p.id}">${p.name} (${fmtMoney(getBalance(p.id))})</option>`).join('')}
+                  ${FAMILY.filter(p => p.id !== 'amisadai' && p.id !== currentUserId).map(p => `<option value="${p.id}">${p.name} (${fmtMoney(getBalance(p.id))})</option>`).join('')}
                 </select>
                 <input id="wd-amount" type="number" step="1" min="1" placeholder="Monto a retirar" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
                 <input id="wd-note" type="text" placeholder="Nota (ej. Retiro en efectivo)" class="px-3 py-2.5 rounded-xl border border-slate-300" />
@@ -3364,7 +3194,7 @@
                           <div class="text-[10px] text-slate-400 mt-0.5">${m.createdAt}</div>
                         </div>
                         <span class="font-extrabold whitespace-nowrap ${m.amount >= 0 ? 'text-emerald-700' : 'text-rose-600'}">
-                          ${m.amount >= 0 ? '+' : ''}${fmtMoney(m.amount)}
+                          ${m.type === 'payment_received' ? 'Recibido ' : m.amount >= 0 ? '+' : ''}${fmtMoney(m.amount)}
                         </span>
                       </div>
                     `).join('')}
@@ -3375,6 +3205,8 @@
         `;
       } else if (adminSubTab === 'horarios') {
         content = `
+          ${renderPapaRotation()}
+          ${renderFamilySchedulePreset()}
           <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden">
             <div class="p-4 border-b border-slate-100 space-y-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
@@ -3384,7 +3216,6 @@
                 </div>
                 <div class="flex flex-wrap gap-2">
                   <button onclick="adminPublishNextWeekPreview()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">Avisar próxima semana</button>
-                  <button onclick="adminResetFromMonday()" class="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold">Reiniciar desde lun 21 dic</button>
                   <button onclick="saveAndRecalculateAll()" class="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold">Guardar y recalcular</button>
                 </div>
               </div>
@@ -3429,7 +3260,7 @@
           </div>
         `;
       } else if (adminSubTab === 'ajustes') {
-        content = renderAdminAdjustments();
+        content = renderReactivationRequests(true) + renderAdminAdjustments();
       } else if (adminSubTab === 'extras') {
         const completed = appState.tasks.filter(t => t.status === 'completed').length;
         const overdue = appState.tasks.filter(t => t.status === 'overdue' || t.status === 'failed_pool').length;
@@ -3507,12 +3338,15 @@
 
       return `
         <div class="space-y-4 animate-pop">
-          <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
-            ${subTabs.map(st => `
-              <button onclick="setAdminSubTab('${st.id}')" class="px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${adminSubTab === st.id ? 'bg-teal-700 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'}">
-                ${st.label}
-              </button>
-            `).join('')}
+          <div class="flex flex-wrap items-start gap-2">
+            <button onclick="setAdminSubTab('perfiles')" class="px-3.5 py-2 rounded-xl text-xs font-bold ${adminSubTab === 'perfiles' ? 'bg-teal-700 text-white' : 'bg-white border text-slate-700'}">Perfiles</button>
+            <details class="bg-white border rounded-xl text-xs">
+              <summary class="cursor-pointer px-3.5 py-2 font-bold">Herramientas</summary>
+              <div class="p-2 flex flex-col gap-1">
+                ${subTabs.filter(st => st.id !== 'perfiles').map(st => `<button onclick="setAdminSubTab('${st.id}')" class="text-left rounded-lg px-3 py-2 font-bold ${adminSubTab === st.id ? 'bg-teal-700 text-white' : 'bg-slate-50'}">${st.label}</button>`).join('')}
+              </div>
+            </details>
+            ${adminSubTab !== 'perfiles' ? `<span class="text-xs font-bold text-slate-600 py-2">${subTabs.find(st => st.id === adminSubTab)?.label || ''}</span>` : ''}
           </div>
           ${content}
         </div>
@@ -3611,6 +3445,11 @@
             <h2 class="text-2xl font-extrabold text-teal-950">Familia y avatares</h2>
             <p class="text-sm text-teal-900">Cada perfil puede elegir su foto, su personaje y su color.</p>
             <button type="button" onclick="openProfileEditor()" class="rounded-xl bg-teal-700 text-white px-4 py-2.5 text-sm font-bold">Editar mi avatar</button>
+            ${currentUserId !== 'amisadai' ? `<div class="bg-white rounded-xl p-3 text-sm">
+              <p>Mi balance · <strong>${fmtMoney(getBalance(currentUserId))}</strong></p>
+              <p>Mi deuda · <strong>${fmtMoney(getPersonDebtUnpaid(currentUserId))}</strong></p>
+              <button onclick="openMyPayments()" class="mt-2 text-teal-800 font-bold">Mis pagos y confirmaciones</button>
+            </div>` : ''}
           </section>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             ${FAMILY.map(p => {
@@ -3800,43 +3639,10 @@
         `;
       }
 
-      if (modal.type === 'debt-transfer') {
-        const total = getPersonDebtUnpaid(currentUserId);
-        const adminBank = appState.depositAccount;
-        const concept = `Quehaceres ${getPersonName(currentUserId)}`;
-        return `
-          <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
-            <div class="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl animate-pop space-y-4 max-h-[90vh] overflow-y-auto" onclick="event.stopPropagation()">
-              <div>
-                <h3 class="text-lg font-extrabold text-slate-900">Pagar deuda</h3>
-                <p class="text-xs text-slate-500">Copia los datos, realiza tu transferencia y sube el comprobante.</p>
-              </div>
-              <div class="bg-slate-50 rounded-2xl p-3 space-y-2 border border-slate-200">
-                ${copyRow('Monto', fmtMoney(total).replace('$', ''))}
-                ${adminBank ? `
-                  ${copyRow('Banco', adminBank.bank)}
-                  ${copyRow('CLABE / Tarjeta', adminBank.clabe)}
-                  ${copyRow('Titular', adminBank.holder)}
-                ` : `<div class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5">Aún no se ha configurado la cuenta destino en Admin → Balances y Pagos.</div>`}
-                ${copyRow('Concepto', concept)}
-              </div>
-              <label class="block border-2 border-dashed border-slate-300 rounded-2xl p-4 text-center cursor-pointer hover:bg-slate-50">
-                <input type="file" accept="image/*" class="hidden" onchange="onReceiptPicked(event, 'btn-debt-transfer-done')" />
-                <img id="receipt-preview" class="hidden w-full max-h-48 object-cover rounded-xl mx-auto" />
-                <div id="receipt-placeholder">
-                  <div class="text-2xl">🧾</div>
-                  <div class="text-xs font-bold text-slate-700">Subir comprobante (obligatorio)</div>
-                </div>
-              </label>
-              <div class="flex gap-2">
-                <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Cancelar</button>
-                <button id="btn-debt-transfer-done" type="button" onclick="submitDebtTransfer()" disabled class="flex-1 py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white text-sm font-bold">Ya transferí</button>
-              </div>
-            </div>
-          </div>
-        `;
-      }
-
+      if (modal.type === 'personal-confirm') return renderPersonalConfirmation(modal.data.id);
+      if (modal.type === 'profile-edit') return renderProfileEdit(modal.data.id);
+      if (modal.type === 'profile-archive') return renderProfileArchive(modal.data.id);
+      if (modal.type === 'debt-transfer') return renderPersonalPaymentModal();
       if (modal.type === 'admin-payout') {
         const pid = modal.data.pid;
         const amt = getBalance(pid);
@@ -3895,7 +3701,7 @@
         if (!t) return '';
         const isOpenPool = t.status === 'open_pool';
         const isOwner = t.assigneeId === currentUserId || ((currentUserId === 'beto' || currentUserId === 'claudia') && t.assigneeId === 'amisadai');
-        const canSubmit = isOwner && t.status === 'pending';
+        const canSubmit = isOwner && t.status === 'pending' && !isTaskOverdue(t);
 
         return `
           <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
@@ -3953,6 +3759,12 @@
               ` : t.photo ? `<img src="${t.photo}" class="w-full max-h-60 object-cover rounded-2xl border border-slate-200" />` : ''}
 
               <div class="flex flex-col gap-2">
+                ${isSupervisor(currentUserId) && t.status === 'review' ? `<button onclick="adminApprovePhoto('${t.id}')" class="bg-emerald-700 text-white rounded-xl p-2.5 font-bold text-sm">Aprobar foto</button><button onclick="openRejectModal('${t.id}')" class="bg-rose-50 text-rose-800 rounded-xl p-2.5 font-bold text-sm">Rechazar foto</button>` : ''}
+                ${isSupervisor(currentUserId) && isOpenPool && t.fromDeserterId ? `<button onclick="adminReturnReleasedTask('${t.id}')" class="bg-teal-700 text-white rounded-xl p-2.5 font-bold text-sm">Devolver a ${escapeHtml(getPersonName(t.fromDeserterId))} · 2 h</button>` : ''}
+                ${t.assigneeId === currentUserId && t.status === 'pending' && !isTaskOverdue(t) && !['mama','amisadai'].includes(currentUserId) ? `<button onclick="releaseSingleTask('${t.id}')" class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-2.5 font-bold text-sm">${t.fromDeserterId ? 'Devolver a Libres' : 'Liberar esta tarea'}</button>` : ''}
+                ${isSupervisor(currentUserId) && t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="adminReactivateTask('${t.id}')" class="bg-teal-700 text-white rounded-xl p-2.5 font-bold text-sm">Reactivar directamente · 2 horas</button>` : ''}
+                ${isOwner && t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="requestReactivation()" class="bg-amber-50 text-amber-900 rounded-xl p-2.5 font-bold text-sm">Solicitar reactivación · 2 horas</button>` : ''}
+                ${t.reopenedUntil && t.status === 'pending' ? `<p class="text-xs font-bold text-teal-800">Plazo hasta ${new Date(t.reopenedUntil).toLocaleString('es-MX')}.</p>` : ''}
                 ${isOpenPool && currentUserId !== 'amisadai' && currentUserId !== t.fromDeserterId ? `
                   <button onclick="claimPoolTask('${t.id}')" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold">Agarrar tarea (+${fmtMoney(t.bountyAmount)})</button>
                 ` : ''}
@@ -3971,11 +3783,8 @@
       }
 
       if (modal.type === 'desert') {
-        const allMine = appState.tasks.filter(t => (t.assigneeId === currentUserId || t.originalOwnerId === currentUserId) && !t.fromDeserterId);
-        const totalCount = allMine.length || 1;
-        const unitVal = wholeAmount(BASE_POOL / totalCount);
-        const pendingMine = appState.tasks.filter(t => t.assigneeId === currentUserId && t.status === 'pending' && !t.fromDeserterId);
-        const debtEst = wholeAmount(pendingMine.length * unitVal);
+        const summary=weeklyReleaseSummary(currentUserId), unitVal=summary.unit, pendingMine=summary.pending;
+        const debtEst=summary.debt;
         const bal = getBalance(currentUserId);
         return `
           <div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
