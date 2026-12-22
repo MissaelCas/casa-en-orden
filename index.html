@@ -358,6 +358,7 @@
     let notificationView = 'recent';
     let notificationLimit = 5;
     let syncStatus = 'connecting';
+    let cachedCalendarLoaded = false;
     let localChangesBeforeSync = false;
     let localCopyRequested = false;
     try { localChangesBeforeSync = localStorage.getItem(STORAGE_KEY + '_pending') === '1'; } catch (e) {}
@@ -483,6 +484,7 @@
 
     function taskDueTimestamp(t) {
       if (t.reopenedUntil) return Date.parse(t.reopenedUntil);
+      if (t.isWildcard && t.wildcardDate) return Date.parse(nextLocalMidnight(new Date(t.wildcardDate+"T12:00:00").getTime()));
       const [y,m,d] = getTaskDateISO(t.day,t.previousWeekStart).split("-").map(Number);
       return new Date(y,m-1,d,0,parseTimeToMinutes(t.dueTime)).getTime()+GRACE_PERIOD_MINUTES*60000;
     }
@@ -494,6 +496,7 @@
     function isTaskOverdue(t) {
       if (!t || t.status!=="pending") return false;
       if (t.reopenedUntil) return Date.now()>Date.parse(t.reopenedUntil);
+      if (t.isWildcard) return Date.now()>=taskDueTimestamp(t);
       return !isBeforeWeekStart() && Date.now()>taskDueTimestamp(t);
     }
 
@@ -522,6 +525,7 @@
       if (!st.adminAdjustments) st.adminAdjustments = [];
       if (!st.reactivationRequests) st.reactivationRequests = [];
       if (!st.releaseRecords) st.releaseRecords = [];
+      if (!st.dailyRewards) st.dailyRewards = [];
       if (!st.papaRotation) st.papaRotation = { anchor: "2026-12-25" };
       if (!st.familyScheduleApplied && st.schedules) {
         st.familyWorkPattern=true;
@@ -805,6 +809,7 @@
           const ids = new Set([...remote.map(x => x.id), ...local.map(x => x.id), ...base.map(x => x.id)]);
           return [...ids].map(id => {
             const [before, ours, theirs] = maps.map(map => map.get(id));
+            if (same(ours, theirs)) return ours;
             if (path.endsWith('.notifications') && before === undefined && ours && theirs && id.startsWith('alert-')) {
               return { ...theirs, readBy: [...new Set([...(theirs.readBy || []), ...(ours.readBy || [])])] };
             }
@@ -826,6 +831,14 @@
 
     window.__setSyncStatus = status => {
       syncStatus = status;
+      if (status === 'offline' && cachedCalendarLoaded && !remoteHydrated) {
+        setTimeout(() => {
+          if (!appState || syncStatus !== 'offline' || remoteHydrated) return;
+          const advanced = advanceScheduleIfNeeded();
+          const updated = checkOverdueTasks(false);
+          if ((advanced || updated) && !modal) render();
+        }, 0);
+      }
       const el = document.getElementById('sync-indicator');
       if (el) {
         el.textContent = ({ connecting: 'Conectando', synced: 'Al día', saving: 'Guardando', offline: 'Sin conexión', conflict: 'Revisar cambios', error: 'Guardado pendiente' })[status] || 'Sin estado';
@@ -858,6 +871,10 @@
         return null;
       }
       return null;
+    }
+
+    function canProcessCalendar() {
+      return remoteHydrated || (cachedCalendarLoaded && syncStatus === 'offline');
     }
 
     window.__applyRemoteState = (remote) => {
@@ -1128,23 +1145,23 @@
     // =========================================================================
     // 5. MOTOR FINANCIERO (PESOS ENTEROS, BALANCES, AUTO-DESCUENTO Y TRANSFERENCIAS)
     // =========================================================================
-    function addMovement(personId, type, amount, note, relatedPersonId = null, proof = null) {
+    function addMovement(personId, type, amount, note, relatedPersonId = null, proof = null, eventKey = null, eventAt = null) {
       appState.movements.unshift({
-        id: 'mv-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+        id: eventKey ? 'mv-' + eventKey : 'mv-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
         personId,
         type, // 'earning' | 'debt' | 'auto_deduct' | 'cash_pay' | 'transfer_pay' | 'withdrawal'
         amount: amount < 0 ? -wholeAmount(Math.abs(amount)) : wholeAmount(amount),
         note,
         relatedPersonId,
         proof,
-        createdAt: nowStamp()
+        createdAt: eventAt || nowStamp()
       });
       if (type === 'earning') {
-        addNotification(personId, 'balance', 'Se te sumó balance', `+${fmtMoney(Math.abs(amount))} · ${note}`);
+        addNotification(personId, 'balance', 'Se te sumó balance', `+${fmtMoney(Math.abs(amount))} · ${note}`, null, eventKey && eventKey + '-notice');
       } else if (type === 'debt') {
-        addNotification(personId, 'overdue', 'Nueva deuda / atraso', `${fmtMoney(Math.abs(amount))} · ${note}`);
+        addNotification(personId, 'overdue', 'Nueva deuda / atraso', `${fmtMoney(Math.abs(amount))} · ${note}`, null, eventKey && eventKey + '-notice');
       } else if (type === 'auto_deduct') {
-        addNotification(personId, 'balance', 'Descuento automático de balance', `-${fmtMoney(Math.abs(amount))} · ${note}`);
+        addNotification(personId, 'balance', 'Descuento automático de balance', `-${fmtMoney(Math.abs(amount))} · ${note}`, null, eventKey && eventKey + '-notice');
       }
     }
 
@@ -1178,7 +1195,7 @@
 
     function getTaskCost(pid) {
       if (!pid) return 25;
-      const total = appState.tasks.filter(t => !t.previousWeekStart && (t.assigneeId === pid || t.originalOwnerId === pid) && !t.fromDeserterId).length;
+      const total = appState.tasks.filter(t => !t.previousWeekStart && !t.isWildcard && (t.assigneeId === pid || t.originalOwnerId === pid) && !t.fromDeserterId).length;
       if (total <= 0) return 25;
       return wholeAmount(BASE_POOL / total);
     }
@@ -1187,9 +1204,21 @@
      * Crea una obligación de deuda y aplica DESCUENTO AUTOMÁTICO del balance
      * si el deudor tiene saldo acumulado sin retirar.
      */
-    function createDebtWithAutoOffset(debtorId, beneficiaryId, amount, reason, taskTitle = '', taskId = null) {
+    function createDebtWithAutoOffset(debtorId, beneficiaryId, amount, reason, taskTitle = '', taskId = null, effectiveAt = Date.now()) {
       const totalAmt = wholeAmount(amount);
       if (totalAmt <= 0 || debtorId === beneficiaryId) return { paidFromBalance: 0, remaining: 0 };
+
+      if (beneficiaryId === 'mama') {
+        const automatic = taskId && reason.startsWith('Tarea sin realizar: ');
+        const id = automatic ? 'ob-auto-' + taskId + '-' + effectiveAt : 'ob-' + Date.now() + '-' + Math.random().toString(36).slice(2, 9);
+        const created = automatic ? new Date(effectiveAt).toISOString() : new Date().toISOString();
+        appState.obligations.unshift({
+          id, debtorId, beneficiaryId, amount: 0, paid: 0, reason, taskTitle, taskId,
+          weekVariant: appState.weekVariant, createdAtISO: created, createdAt: automatic ? created : nowStamp(),
+          scheduledAmount: totalAmt, settlementStatus: 'scheduled', settleAt: nextLocalMidnight(effectiveAt)
+        });
+        return { paidFromBalance: 0, remaining: 0, scheduledAmount: totalAmt, obligationId: id };
+      }
 
       const availBalance = getBalance(debtorId);
       const autoOffset = Math.min(availBalance, totalAmt);
@@ -1229,64 +1258,24 @@
      * y aplica el cobro proporcional o lo pasa a Mamá si era tarea libre.
      */
     function checkOverdueTasks(notify = false) {
-      if (!remoteHydrated || ['conflict', 'error'].includes(syncStatus) || !appState || !Array.isArray(appState.tasks)) return 0;
-      let changed = 0;
-
-      appState.tasks.forEach(t => {
-        if (!isTaskOverdue(t)) return;
-        if (t.assigneeId === 'mama' || t.assigneeId === 'amisadai') return;
-
-        if (t.fromDeserterId) {
-          t.status = 'failed_pool';
-          const amt = wholeAmount(t.bountyAmount);
-          if (amt > 0) {
-            appState.balances['mama'] = getBalance('mama') + amt;
-            addMovement('mama', 'earning', amt, `Tarea libre vencida (${t.title}) — pasó directo a Mamá`, t.fromDeserterId);
-          }
-          appState.missedLog.unshift({
-            id: 'ml-' + Date.now() + '-' + changed,
-            taskTitle: t.title,
-            day: t.day,
-            dueTime: t.dueTime,
-            personId: t.assigneeId,
-            note: 'Tarea de desertor vencida (sin deuda al voluntario, pasó a Mamá)',
-            at: nowStamp()
-          });
-          changed++;
-        } else if (t.assigneeId) {
-          const charge = t.reopenedUntil && t.reactivationCharge != null ? wholeAmount(t.reactivationCharge) : getTaskCost(t.assigneeId);
-          t.status = 'overdue';
-          recordBoardSetback(t);
-          const res = createDebtWithAutoOffset(
-            t.assigneeId,
-            'mama',
-            charge,
-            `Vencida: ${t.title} (${DAY_SHORT[t.day]} · ${t.dueTime})`,
-            t.title,
-            t.id
-          );
-          appState.missedLog.unshift({
-            id: 'ml-' + Date.now() + '-' + changed,
-            taskTitle: t.title,
-            day: t.day,
-            dueTime: t.dueTime,
-            personId: t.assigneeId,
-            note: res.paidFromBalance > 0
-              ? `Vencida · Se descontaron ${fmtMoney(res.paidFromBalance)} de su balance`
-              : `Vencida · Generó deuda de ${fmtMoney(charge)} a Mamá`,
-            at: nowStamp()
-          });
-          changed++;
+      if (!canProcessCalendar() || ["conflict","error"].includes(syncStatus) || !appState || !Array.isArray(appState.tasks)) return 0;
+      let changed=0;
+      changed += ensureDailyWildcards();
+      for (const t of appState.tasks) {
+        if (t.status==="open_pool") {
+          const closeAt=t.poolClosesAt || nextLocalMidnight(taskDueTimestamp(t));
+          if (Date.now()>=Date.parse(closeAt) && closeUnclaimedTask(t)) changed++;
+          continue;
         }
-      });
-
-      if (changed > 0) {
-        safeSave();
-        if (notify) showToast(`${changed} tarea(s) vencida(s) procesadas automáticamente.`, 'warning');
+        if (!isTaskOverdue(t)) continue;
+        if (!t.isWildcard && ["mama","amisadai"].includes(t.assigneeId)) continue;
+        releaseExpiredTask(t); changed++;
+        if (t.status==="open_pool" && Date.now()>=Date.parse(t.poolClosesAt)) closeUnclaimedTask(t);
       }
+      changed += settleDailyMoney();
+      if (changed) { safeSave(); if (notify) showToast("Se actualizó el cierre diario y las tareas.","info"); }
       return changed;
     }
-
     function createInitialState(startDateISO = DEFAULT_START_DATE) {
       const schedules = {};
       const balances = {};
@@ -1319,7 +1308,7 @@
     }
 
     function ensureSaturdayNextWeekPreview() {
-      if (!remoteHydrated || ['conflict', 'error'].includes(syncStatus) || !appState) return false;
+      if (!canProcessCalendar() || ['conflict', 'error'].includes(syncStatus) || !appState) return false;
       const todayISO = toLocalISODate();
       const startISO = appState.weekStartDate || DEFAULT_START_DATE;
 
@@ -1359,7 +1348,7 @@
     }
 
     function advanceScheduleIfNeeded() {
-      if (!remoteHydrated || ['conflict', 'error'].includes(syncStatus) || !appState) return false;
+      if (!canProcessCalendar() || ['conflict', 'error'].includes(syncStatus) || !appState) return false;
       const start = appState.weekStartDate || DEFAULT_START_DATE;
       const today = toLocalISODate();
       if (today < addDaysISO(start, 7)) return false;
@@ -1409,6 +1398,7 @@
 
     function initAppState() {
       const loaded = safeLoad();
+      cachedCalendarLoaded = !!loaded;
       if (loaded) {
         appState = ensureStateShape(loaded);
       } else {
@@ -1620,7 +1610,7 @@
     window.setAdminSubTab = (t) => { adminSubTab = t; render(); };
     window.setDailyFilterDay = (d) => { dailyFilterDay = d; render(); };
     window.toggleWeeklyOnlyMine = () => { weeklyOnlyMine = !weeklyOnlyMine; render(); };
-    window.closeModal = () => { photoSelectionVersion++; profileDraft = null; modal = null; tempPhoto = null; tempChecks = {}; render(); };
+    window.closeModal = () => { if (modal?.type === 'styled-decision') return finishStyledDecision(false); photoSelectionVersion++; profileDraft = null; modal = null; tempPhoto = null; tempChecks = {}; render(); };
     window.markAllNotificationsRead = () => {
       if (!appState.notifications) return;
       appState.notifications.forEach(n => {
@@ -1731,19 +1721,6 @@
       render();
       showToast(`Aviso publicado: todos ya ven su Semana ${nextVariant} (desde ${formatShortDate(nextStartISO)}).`);
     };
-
-    window.adminResetFromMonday = () => {
-      if (!confirm('¿Reiniciar TODO desde cero para iniciar el lunes 21 de diciembre? Se borrarán deudas, vencidas y movimientos actuales.')) return;
-      const savedPasswords = appState.passwordHashes;
-      const savedBanks = appState.bankAccounts;
-      appState = createInitialState(DEFAULT_START_DATE);
-      appState.passwordHashes = savedPasswords;
-      appState.bankAccounts = savedBanks;
-      safeSave();
-      render();
-      showToast('Todo reiniciado desde cero para el lunes 21 de diciembre.');
-    };
-
 
     // Guardar cuenta bancaria de cada integrante
     window.openBankAccountModal = () => {
@@ -1924,7 +1901,7 @@
       const res=createDebtWithAutoOffset(pid,'mama',summary.debt,'Deserción semanal ('+pending.length+' de '+summary.total+' pendientes)');
       pending.forEach(t=>{
         appState.releaseRecords.unshift({id:'rel-'+Date.now()+'-'+t.id,taskId:t.id,personId:pid,obligationId:res.obligationId,amount:summary.unit,kind:'week',groupId,status:'released',weekStart:appState.weekStartDate,createdAt:new Date().toISOString()});
-        t.fromDeserterId=pid;t.assigneeId=null;t.status='open_pool';t.bountyAmount=summary.unit;t.reopenedUntil=null;
+        t.fromDeserterId=pid;t.assigneeId=null;t.status='open_pool';t.bountyAmount=summary.unit;t.reopenedUntil=null;t.poolClosesAt=nextLocalMidnight(Math.max(Date.now(),taskDueTimestamp(t)));
       });
       addNotification('all','pool','Tareas libres',getPersonName(pid)+' liberó '+pending.length+' tarea(s).');
       modal=null;safeSave();render();showToast('Semana liberada. Cargo registrado.','warning');
@@ -1939,6 +1916,7 @@
       }
       if (currentUserId === 'amisadai') return showToast('Solo mayores pueden tomar tareas libres.', 'warning');
       if (currentUserId === t.fromDeserterId) return showToast('No puedes tomar tu propia tarea desertada.', 'warning');
+      if (t.poolClosesAt && Date.now()>=Date.parse(t.poolClosesAt)) { closeUnclaimedTask(t);safeSave();render();return showToast("La tarea ya cerró.","info"); }
       t.assigneeId = currentUserId;
       t.status = 'pending';
       t.reopenedUntil = new Date(Math.max(Date.now()+7200000,taskDueTimestamp(t))).toISOString();
@@ -2013,66 +1991,32 @@
     };
 
     // ADMIN: REVISIÓN, PAGOS EFECTIVO/TRANSFERENCIA, RETIROS, HORARIOS, EXTRAS, CLAVES
-    window.adminMarkNotDone = (taskId) => {
+    window.adminMarkNotDone = async taskId => {
       if (!isSupervisor(currentUserId)) return;
-      const t = appState.tasks.find(x => x.id === taskId);
-      if (!t || t.status !== 'pending') return;
-      if (t.assigneeId === 'mama' || t.assigneeId === 'amisadai') return;
-
-      if (!confirm(`¿Marcar "${t.title}" de ${getPersonName(t.assigneeId)} como NO realizada?`)) return;
-
-      if (t.fromDeserterId) {
-        t.status = 'failed_pool';
-        const amt = wholeAmount(t.bountyAmount);
-        if (amt > 0) {
-          appState.balances['mama'] = getBalance('mama') + amt;
-          addMovement('mama', 'earning', amt, `Tarea libre marcada no realizada (${t.title}) — pasó a Mamá`, t.fromDeserterId);
-        }
-        appState.missedLog.unshift({
-          id: 'ml-' + Date.now(),
-          taskTitle: t.title, day: t.day, dueTime: t.dueTime, personId: t.assigneeId,
-          note: `Marcada no realizada por ${getPersonName(currentUserId)} (pasó a Mamá)`,
-          at: nowStamp()
-        });
-      } else if (t.assigneeId) {
-        const charge = getTaskCost(t.assigneeId);
-        t.status = 'overdue';
-        recordBoardSetback(t);
-        const res = createDebtWithAutoOffset(
-          t.assigneeId, 'mama', charge,
-          `No realizada: ${t.title} (${DAY_SHORT[t.day]} · ${t.dueTime})`,
-          t.title, t.id
-        );
-        appState.missedLog.unshift({
-          id: 'ml-' + Date.now(),
-          taskTitle: t.title, day: t.day, dueTime: t.dueTime, personId: t.assigneeId,
-          note: res.paidFromBalance > 0
-            ? `Marcada por ${getPersonName(currentUserId)} · Se descontaron ${fmtMoney(res.paidFromBalance)} de su balance`
-            : `Marcada por ${getPersonName(currentUserId)} · Generó deuda de ${fmtMoney(charge)} a Mamá`,
-          at: nowStamp()
-        });
+      const t=appState.tasks.find(x=>x.id===taskId);
+      if (!t || t.status!=="pending" || ["mama","amisadai"].includes(t.assigneeId)) return;
+      const amount=t.isWildcard?0:t.fromDeserterId?0:getTaskCost(t.assigneeId);
+      const decision=await askStyledDecision("Marcar como no realizada",t.title+" · "+getPersonName(t.assigneeId)+" · Cargo programado para Mamá: "+fmtMoney(amount)+".",{label:"Marcar no realizada"});
+      if (!decision.confirmed || t.status!=="pending") return;
+      if (t.isWildcard) { t.status="excused"; }
+      else if (t.fromDeserterId) { t.status="failed_pool"; }
+      else {
+        recordBoardSetback(t);t.status="overdue";
+        createDebtWithAutoOffset(t.assigneeId,"mama",amount,"No realizada: "+t.title,t.title,t.id);
       }
-
-      modal = null;
-      safeSave();
-      render();
-      showToast('Tarea marcada como no realizada.', 'warning');
+      appState.missedLog.unshift({id:"ml-"+Date.now(),taskTitle:t.title,day:t.day,dueTime:t.dueTime,personId:t.assigneeId,note:"Marcada no realizada por "+getPersonName(currentUserId),at:nowStamp()});
+      modal=null;safeSave();render();showToast("Tarea cerrada.","info");
     };
-
     window.adminApprovePhoto = (taskId) => {
       if (!isSupervisor(currentUserId)) return;
       const t = appState.tasks.find(x => x.id === taskId);
       if (!t || t.status !== 'review') return;
       t.status = 'completed';
       recordBoardMove(t);
-      if (t.fromDeserterId && Number(t.bountyAmount) > 0) {
-        const amt = wholeAmount(t.bountyAmount);
-        appState.balances[t.assigneeId] = getBalance(t.assigneeId) + amt;
-        addMovement(t.assigneeId, 'earning', amt, `Rescate aprobado: ${t.title} (de ${getPersonName(t.fromDeserterId)})`, t.fromDeserterId);
-        showToast(`Aprobada. ${fmtMoney(amt)} sumados al balance de ${getPersonName(t.assigneeId)}.`);
-      } else {
-        showToast('¡Foto aprobada! Un quehacer menos.');
-      }
+      if (t.fromDeserterId && Number(t.bountyAmount)>0) {
+        queueDailyReward(t.assigneeId,t.bountyAmount,"Rescate aprobado: "+t.title,t.fromDeserterId,"rescue-"+(t.previousWeekStart||appState.weekStartDate)+"-"+t.id);
+        showToast("Foto aprobada. El premio se sumará al cierre de medianoche.");
+      } else showToast("Foto aprobada.");
       addNotification(t.assigneeId, 'photo', 'Foto aprobada', `Se aprobó tu tarea "${t.title}".`, t.id);
       if (modal?.type === 'detail') modal = null;
       safeSave();
@@ -2182,7 +2126,7 @@
       });
     }
 
-    window.adminExcuseTask = e => {
+    window.adminExcuseTask = async e => {
       e.preventDefault();
       if (!isSupervisor(currentUserId)) return;
       const form = new FormData(e.target);
@@ -2191,7 +2135,7 @@
       if (!task || !['pending', 'review'].includes(task.status) || task.fromDeserterId || !reason) {
         return showToast('Elige una tarea pendiente o en revisión y escribe el motivo.', 'warning');
       }
-      if (!confirm('¿Anular "' + task.title + '" sin generar un cargo? Se conservará el registro.')) return;
+      if (!(await askStyledDecision('Anular tarea', task.title + ' quedará archivada sin cargo.')).confirmed) return;
       task.status = 'excused';
       task.excusedReason = reason;
       logAdminAdjustment('task_excused', { taskId: task.id, personId: task.assigneeId, title: task.title }, reason);
@@ -2201,7 +2145,7 @@
       showToast('Tarea anulada sin cargo.');
     };
 
-    window.adminForgiveDebt = e => {
+    window.adminForgiveDebt = async e => {
       e.preventDefault();
       if (!isSupervisor(currentUserId)) return;
       const form = new FormData(e.target);
@@ -2211,13 +2155,13 @@
       const pid = mode === 'all' ? selectedId : selectedDebt?.debtorId;
       const reason = String(form.get('reason') || '').trim();
       if (!FAMILY.some(p => p.id === pid) || !reason) return showToast('Elige un perfil y escribe el motivo.', 'warning');
-      if (appState.pendingTransfers.some(t => t.debtorId === pid && t.status === 'pending')) {
+      if (appState.pendingTransfers.some(t => t.debtorId === pid && ['pending','scheduled'].includes(t.status))) {
         return showToast('Primero resuelve el comprobante de pago pendiente de este perfil.', 'warning');
       }
       const debts = getUnpaidObligations(pid).filter(o => mode === 'all' || o.id === selectedId);
       const amount = debts.reduce((sum, o) => sum + obligationRemaining(o), 0);
       if (!amount) return showToast('Este perfil no tiene deuda pendiente.', 'info');
-      if (!confirm('¿Condonar ' + fmtMoney(amount) + ' pendientes de ' + getPersonName(pid) + '? Los pagos anteriores se conservan.')) return;
+      if (!(await askStyledDecision('Condonar deuda', fmtMoney(amount) + ' de ' + getPersonName(pid) + '. Los pagos anteriores se conservan.')).confirmed) return;
       debts.forEach(o => { o.forgiven = (Number(o.forgiven) || 0) + obligationRemaining(o); });
       logAdminAdjustment('debt_forgiven', { personId: pid, amount, obligationIds: debts.map(o => o.id) }, reason);
       addMovement(pid, 'forgiveness', amount, 'Deuda condonada: ' + reason, currentUserId);
@@ -2227,7 +2171,7 @@
       showToast('Deuda pendiente condonada. El historial se conservó.');
     };
 
-    window.adminGiveRecognition = e => {
+    window.adminGiveRecognition = async e => {
       e.preventDefault();
       if (!isSupervisor(currentUserId)) return;
       const form = new FormData(e.target);
@@ -2237,7 +2181,7 @@
       if (!FAMILY.some(p => p.id === pid) || !Number.isSafeInteger(amount) || amount <= 0 || !reason) {
         return showToast('Elige perfil, monto entero positivo y motivo.', 'warning');
       }
-      if (!confirm('¿Sumar ' + fmtMoney(amount) + ' al balance de ' + getPersonName(pid) + ' como reconocimiento?')) return;
+      if (!(await askStyledDecision('Registrar reconocimiento', 'Se sumarán ' + fmtMoney(amount) + ' al balance de ' + getPersonName(pid) + '.')).confirmed) return;
       appState.balances[pid] = getBalance(pid) + amount;
       addMovement(pid, 'earning', amount, 'Reconocimiento: ' + reason, currentUserId);
       logAdminAdjustment('recognition', { personId: pid, amount }, reason);
@@ -2333,8 +2277,8 @@
 
     // El tablero usa puntos de juego. Nunca modifica balances ni deudas.
     const BOARD_FINISH = 30;
-    const BOARD_STEP = 4;
-    const BOARD_JUMPS = { 5: 11, 19: 8, 16: 22, 26: 23, 27: 30 };
+    const BOARD_STEP = 1;
+    const BOARD_JUMPS = { 5: 7, 12: 15, 19: 16, 23: 21, 26: 24, 27: 29 };
     const BOARD_BADGES = {
       debut: ['🌱', 'Primer paso', 'Una tarea aprobada.'],
       streak: ['🔥', 'Buena racha', 'Cinco días seguidos con aprobaciones.'],
@@ -2428,13 +2372,13 @@
       }
       const player = game.players[task.assigneeId];
       const from = player.position;
-      const landing = Math.min(BOARD_FINISH, from + BOARD_STEP);
+      const landing = Math.min(BOARD_FINISH, from + BOARD_STEP + (task.isWildcard ? 2 : 0));
       const to = BOARD_JUMPS[landing] || landing;
       player.position = to;
       player.activeDate = toLocalISODate();
       player.decayThrough = player.activeDate;
       player.moves++;
-      player.points++;
+      player.points += task.isWildcard ? 3 : 1;
       awardBoardBadge(player, 'debut');
       if (player.lastApprovalDate !== player.activeDate) {
         player.streak = player.lastApprovalDate === addDaysISO(player.activeDate, -1) ? (player.streak || 0) + 1 : 1;
@@ -2493,7 +2437,7 @@
           <section class="rounded-3xl bg-indigo-50 border border-indigo-200 p-4 sm:p-6 space-y-2">
             <div class="text-xs font-bold text-indigo-700">Juego familiar · Ronda ${game.round}</div>
             <h2 class="text-2xl font-extrabold text-indigo-950">🐍 Serpientes y escaleras</h2>
-            <p class="text-sm text-indigo-900">Cada tarea aprobada mueve tu ficha 4 casillas y suma 1 punto. Las escaleras te adelantan y las serpientes te hacen bajar. Llegar a la meta da 10 puntos extra.</p>
+            <p class="text-sm text-indigo-900">Cada tarea normal aprobada mueve tu ficha 1 casilla y suma 1 punto. Los comodines avanzan 3 casillas y suman 3 puntos. Las escaleras te adelantan y las serpientes te hacen bajar. Llegar a la meta da 10 puntos extra.</p>
             <p class="text-xs text-indigo-800">Después de un día de descanso, cada día completo sin tareas aprobadas baja 2 casillas, hasta la salida. Los puntos se conservan.</p>
             ${mine ? `<div class="flex flex-wrap gap-2 text-xs font-bold text-indigo-900"><span class="bg-white rounded-xl px-3 py-2">Tu casilla · ${mine.position}</span><span class="bg-white rounded-xl px-3 py-2">Tus puntos · ${mine.points}</span><span class="bg-white rounded-xl px-3 py-2">Victorias · ${mine.wins}</span></div>` : ''}
             ${game.winnerId ? `<div class="rounded-xl bg-amber-100 border border-amber-300 p-3 text-sm font-bold text-amber-900">🏆 ¡${getPersonName(game.winnerId)} ganó la ronda! La siguiente empieza cuando se apruebe otra tarea.</div>` : ''}
@@ -2591,6 +2535,7 @@
               <span class="text-[11px] font-semibold text-slate-500">${DAY_SHORT[t.day]} · ${t.dueTime}</span>
               ${showOwner ? personPill(t.assigneeId) : ''}
               ${t.isExtra ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800">Extra</span>` : ''}
+              ${t.isWildcard ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">Comodín · +2 casillas extra</span>` : ''}
               ${t.fromDeserterId ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">+${fmtMoney(t.bountyAmount)}</span>` : ''}
               ${isTaskInGracePeriod(t) && t.assigneeId !== 'mama' && t.assigneeId !== 'amisadai' ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">Tolerancia: ${getGraceMinutesLeft(t)} min</span>` : ''}
             </div>
@@ -2908,7 +2853,7 @@
 
     function renderLibres() {
       const openPool = appState.tasks.filter(t => t.status === 'open_pool');
-      const takenPool = appState.tasks.filter(t => t.fromDeserterId && t.status !== 'open_pool');
+      const takenPool = appState.tasks.filter(t => t.fromDeserterId && t.assigneeId && ['pending','review'].includes(t.status));
 
       return `
         <div class="space-y-6 animate-pop">
@@ -2933,9 +2878,10 @@
                         <div class="text-xs text-slate-500 mt-1">${DAY_SHORT[t.day]} · ${t.dueTime} · De ${getPersonName(t.fromDeserterId)}</div>
                         <p class="text-xs text-slate-600 mt-2">${t.description}</p>
                       </div>
-                      <button onclick="claimPoolTask('${t.id}')" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition">
-                        Agarrar tarea
-                      </button>
+                      <div class="flex flex-wrap gap-2">
+                        ${currentUserId !== t.fromDeserterId && currentUserId !== 'amisadai' ? `<button onclick="claimPoolTask('${t.id}')" class="flex-1 py-2.5 rounded-xl bg-teal-600 text-white text-xs font-bold">Agarrar tarea</button>` : ''}
+                        ${isSupervisor(currentUserId) ? `<button onclick="openPoolResolution('${t.id}')" class="flex-1 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">Resolver</button>` : ''}
+                      </div>
                     </div>
                   `).join('')}
                 </div>`
@@ -3528,10 +3474,9 @@
       if (window.__retrySharedSync) window.__retrySharedSync();
       else location.reload();
     };
-    window.loadSharedVersion = () => {
-      if (confirm('¿Cargar la versión compartida? Se guardará una copia local de los cambios sin sincronizar.')) {
-        if (window.__loadSharedVersion) window.__loadSharedVersion();
-      }
+    window.loadSharedVersion = async () => {
+      const decision=await askStyledDecision("Cargar versión compartida", "Se guardará una copia local de los cambios sin sincronizar.");
+      if (decision.confirmed && window.__loadSharedVersion) window.__loadSharedVersion();
     };
     window.downloadLocalCopy = () => {
       const blob = new Blob([JSON.stringify(appState, null, 2)], { type: 'application/json' });
@@ -3549,6 +3494,7 @@
 
     function renderModal() {
       if (!modal) return '';
+      if (modal.type === 'styled-decision') return renderStyledDecision(modal.data);
 
       if (modal.type === 'more-sections') {
         const sections = [
@@ -3639,6 +3585,7 @@
         `;
       }
 
+      if (modal.type === 'pool-resolution') return renderPoolResolution(modal.data.id);
       if (modal.type === 'personal-confirm') return renderPersonalConfirmation(modal.data.id);
       if (modal.type === 'profile-edit') return renderProfileEdit(modal.data.id);
       if (modal.type === 'profile-archive') return renderProfileArchive(modal.data.id);
@@ -3761,7 +3708,8 @@
               <div class="flex flex-col gap-2">
                 ${isSupervisor(currentUserId) && t.status === 'review' ? `<button onclick="adminApprovePhoto('${t.id}')" class="bg-emerald-700 text-white rounded-xl p-2.5 font-bold text-sm">Aprobar foto</button><button onclick="openRejectModal('${t.id}')" class="bg-rose-50 text-rose-800 rounded-xl p-2.5 font-bold text-sm">Rechazar foto</button>` : ''}
                 ${isSupervisor(currentUserId) && isOpenPool && t.fromDeserterId ? `<button onclick="adminReturnReleasedTask('${t.id}')" class="bg-teal-700 text-white rounded-xl p-2.5 font-bold text-sm">Devolver a ${escapeHtml(getPersonName(t.fromDeserterId))} · 2 h</button>` : ''}
-                ${t.assigneeId === currentUserId && t.status === 'pending' && !isTaskOverdue(t) && !['mama','amisadai'].includes(currentUserId) ? `<button onclick="releaseSingleTask('${t.id}')" class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-2.5 font-bold text-sm">${t.fromDeserterId ? 'Devolver a Libres' : 'Liberar esta tarea'}</button>` : ''}
+                ${isSupervisor(currentUserId) && isOpenPool ? `<button onclick="openPoolResolution('${t.id}')" class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-2.5 font-bold text-sm">Resolver o archivar</button>` : ''}
+                ${t.assigneeId === currentUserId && !t.isWildcard && t.status === 'pending' && !isTaskOverdue(t) && !['mama','amisadai'].includes(currentUserId) ? `<button onclick="releaseSingleTask('${t.id}')" class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-2.5 font-bold text-sm">${t.fromDeserterId ? 'Devolver a Libres' : 'Liberar esta tarea'}</button>` : ''}
                 ${isSupervisor(currentUserId) && t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="adminReactivateTask('${t.id}')" class="bg-teal-700 text-white rounded-xl p-2.5 font-bold text-sm">Reactivar directamente · 2 horas</button>` : ''}
                 ${isOwner && t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="requestReactivation()" class="bg-amber-50 text-amber-900 rounded-xl p-2.5 font-bold text-sm">Solicitar reactivación · 2 horas</button>` : ''}
                 ${t.reopenedUntil && t.status === 'pending' ? `<p class="text-xs font-bold text-teal-800">Plazo hasta ${new Date(t.reopenedUntil).toLocaleString('es-MX')}.</p>` : ''}
@@ -3916,6 +3864,23 @@
 
       initAppState();
       render();
+
+      const refreshCalendar = () => {
+        if (!appState || !canProcessCalendar()) return;
+        const advanced = advanceScheduleIfNeeded();
+        const updated = checkOverdueTasks(false);
+        if ((advanced || updated) && !modal) render();
+      };
+      const scheduleMidnightRefresh = () => {
+        setTimeout(() => {
+          refreshCalendar();
+          scheduleMidnightRefresh();
+        }, Math.max(1000, Date.parse(nextLocalMidnight()) - Date.now() + 250));
+      };
+      scheduleMidnightRefresh();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') refreshCalendar();
+      });
 
       if (currentUserId) {
         setTimeout(() => {
@@ -4162,10 +4127,8 @@
         const payload = JSON.parse(data.payload);
         if (!Array.isArray(payload.tasks)) return;
         if (!saveConflictCopy()) {
-          if (!localCopyRequested || !confirm('No hay espacio para la copia local. ¿Ya guardaste la descarga y quieres continuar?')) {
-            showToast('Descarga una copia antes de cargar la versión compartida.', 'warning');
-            return;
-          }
+          if (!localCopyRequested) { showToast("Descarga una copia antes de cargar la versión compartida.", "warning"); return; }
+          if (!(await askStyledDecision("Confirmar copia descargada", "¿Ya guardaste la descarga?")).confirmed) return;
         }
         blocked = false;
         failedBase = null;
