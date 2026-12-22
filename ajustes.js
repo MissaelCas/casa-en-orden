@@ -247,7 +247,7 @@ let adminProfileLimit = 12;
 
 function profileTaskList(pid) {
   const map = new Map();
-  const belongs = t => t.assigneeId === pid || (!t.assigneeId && t.fromDeserterId === pid);
+  const belongs = t => t.assigneeId === pid || t.coveredOwnerId === pid || (!t.assigneeId && t.fromDeserterId === pid);
   for (const t of appState.tasks) {
     if (belongs(t)) map.set(t.id, { ...t, current: true, weekStart: t.previousWeekStart || appState.weekStartDate });
   }
@@ -421,6 +421,7 @@ function renderAdminProfiles() {
             ${t.current && t.isExtra && !t.isWildcard && t.status === 'pending' ? `<button onclick="adminRemoveExtra('${t.id}')" class="bg-rose-50 text-rose-800 rounded-lg px-3 py-2">Eliminar extra</button>` : ''}
             <button onclick="openProfileTask('${t.id}')" class="bg-slate-100 rounded-lg px-3 py-2">Ver detalle</button>
             ${t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="adminReactivateTask('${t.id}')" class="bg-teal-700 text-white rounded-lg px-3 py-2">Reactivar · 2 h</button>` : ''}
+            ${t.current && t.status === 'pending' && !t.previousWeekStart ? `<button onclick="adminPlanTask('${t.id}')" class="bg-teal-50 rounded-lg px-3 py-2">Planificar</button>` : ''}
             ${t.current && t.status === 'pending' && !t.previousWeekStart && !t.reopenedUntil ? `<button onclick="openProfileEdit('${t.id}')" class="bg-teal-50 text-teal-800 rounded-lg px-3 py-2">Editar</button>` : ''}
             ${t.current && t.status === 'open_pool' ? `<button onclick="adminReturnReleasedTask('${t.id}')" class="bg-teal-50 text-teal-800 rounded-lg px-3 py-2">Devolver</button>` : ''}
             ${t.current && t.status === 'open_pool' ? `<button onclick="openPoolResolution('${t.id}')" class="bg-amber-50 text-amber-900 rounded-lg px-3 py-2">Resolver</button>` : ''}
