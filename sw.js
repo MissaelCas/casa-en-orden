@@ -1,6 +1,6 @@
 // Aplicación familiar y avisos del dispositivo.
 const FAMILY_CACHE = 'casa-en-orden-shell';
-const FAMILY_FILES = ['ajustes.js','familia.js','premios.js','experiencia.js','version-ui.js'];
+const FAMILY_FILES = ['ajustes.js','familia.js','premios.js','experiencia.js','interfaz.js','version-ui.js'];
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(FAMILY_CACHE);
@@ -8,7 +8,7 @@ self.addEventListener('install', event => {
     if (!response.ok) throw new Error('No se pudo cargar la versión.');
     const release = await response.clone().json();
     await cache.put('./version.json',response);
-    await cache.addAll(['./','./index.html','./datos.js','./manifest.json','./icon-192.png','./icon-512.png',
+    await cache.addAll(['./','./index.html','./datos.js','./manifest.json','./interfaz.css?v=' + encodeURIComponent(release.version),'./icon-192.png','./icon-512.png',
       ...FAMILY_FILES.map(f => './' + f + '?v=' + encodeURIComponent(release.version))]);
     await self.skipWaiting();
   })());
@@ -32,7 +32,7 @@ self.addEventListener('fetch', event => {
         return (await cache.match(key)) || Response.error();
       }
     })());
-  } else if (FAMILY_FILES.some(f => url.pathname.endsWith('/' + f)) && url.searchParams.has('v')) {
+  } else if ((FAMILY_FILES.some(f => url.pathname.endsWith('/' + f)) || url.pathname.endsWith('/interfaz.css')) && url.searchParams.has('v')) {
     event.respondWith((async () => {
       const cache = await caches.open(FAMILY_CACHE), saved = await cache.match(request);
       if (saved) return saved;
