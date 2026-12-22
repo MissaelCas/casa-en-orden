@@ -101,6 +101,7 @@
   <script src="ajustes.js"></script>
   <script src="familia.js"></script>
   <script src="premios.js"></script>
+  <script src="experiencia.js"></script>
   <script>
     function sha256(ascii) {
       function rightRotate(value, amount) {
@@ -1264,6 +1265,7 @@
     function checkOverdueTasks(notify = false) {
       if (!canProcessCalendar() || ["conflict","error"].includes(syncStatus) || !appState || !Array.isArray(appState.tasks)) return 0;
       let changed=0;
+      changed += processPersonalReminders();
       changed += ensureDailyWildcards();
       for (const t of appState.tasks) {
         if (t.status === 'available_extra' && t.extraDate && Date.now() > taskDueTimestamp(t)) {
@@ -1430,6 +1432,7 @@
         const savedUid = localStorage.getItem(SESSION_KEY);
         if (savedUid && FAMILY.some(p => p.id === savedUid)) {
           currentUserId = savedUid;
+          activeTab = restoreLastSection(savedUid);
           dailyFilterDay = getTodayName();
         }
       } catch (err) {}
@@ -1578,7 +1581,7 @@
         lockoutUntil[uid] = 0;
         currentUserId = uid;
         try { localStorage.setItem(SESSION_KEY, uid); } catch (err) {}
-        activeTab = 'mi-hoy';
+        activeTab = restoreLastSection(uid);
         dailyFilterDay = getTodayName();
         showPassword = false;
         checkOverdueTasks(false);
@@ -1840,7 +1843,7 @@
       const btn = document.getElementById('detail-confirm-btn');
       if (!t || !btn) return;
       const allChecked = (t.checklist || []).every((_, i) => !!tempChecks[i]);
-      btn.disabled = !(allChecked && !!tempPhoto);
+      btn.disabled = !(allChecked && (t.photoOptional || !!tempPhoto));
       const progress = document.getElementById('detail-check-progress');
       if (progress) progress.textContent = `${(t.checklist || []).filter((_, i) => !!tempChecks[i]).length}/${(t.checklist || []).length} marcados`;
     }
@@ -1887,7 +1890,7 @@
     window.confirmTaskWithPhoto = (taskId) => {
       const t = appState.tasks.find(x => x.id === taskId);
       const maySubmit = t && (t.assigneeId === currentUserId || (t.assigneeId === 'amisadai' && ['beto','claudia'].includes(currentUserId)));
-      if (!maySubmit || !canWorkTaskToday(t) || t.status !== 'pending' || isTaskOverdue(t) || !tempPhoto || !(t.checklist || []).every((_, i) => !!tempChecks[i])) return;
+      if (!maySubmit || !canWorkTaskToday(t) || t.status !== 'pending' || isTaskOverdue(t) || (!t.photoOptional && !tempPhoto) || !(t.checklist || []).every((_, i) => !!tempChecks[i])) return;
       t.status = 'review';
       t.photo = tempPhoto;
       const taskDate = getTaskDateISO(t.day, t.previousWeekStart);
@@ -2219,7 +2222,9 @@
       const freeExtra = document.getElementById('extra-mode').value === 'free';
       const assigneeId = freeExtra ? null : document.getElementById('extra-assignee').value;
       const day = document.getElementById('extra-day').value;
-      const desc = document.getElementById('extra-desc').value.trim() || 'Tarea extra creada.';
+      const desc = document.getElementById('extra-desc').value.trim();
+      const steps = (document.getElementById('extra-steps')?.value || '').split('\n').map(x => x.trim()).filter(Boolean).slice(0,20);
+      const photoOptional = !document.getElementById('extra-photo')?.checked;
       const value = wholeAmount(document.getElementById('extra-value')?.value || 0);
       const failureInput = document.getElementById('extra-failure')?.value;
       const failureAmount = failureInput === '' || failureInput == null ? null : wholeAmount(failureInput);
@@ -2231,8 +2236,8 @@
         id: 'ex-' + Date.now(),
         day, slot: 'Semanal', dueTime: '11:59 PM', extraDate:getTaskDateISO(day), title,
         description: isAmi ? `${desc} (Supervisan Beto y Claudia)` : desc,
-        photoReq: 'Foto clara del resultado.',
-        checklist: ['Completé el trabajo extra'],
+        photoReq: photoOptional ? 'Foto opcional.' : 'Foto clara del resultado.', photoOptional,
+        checklist: steps,
         assigneeId, originalOwnerId: assigneeId, fromDeserterId: null, bountyAmount: 0,
         isExtra: true, freeExtra, adminValue:value, failureAmount, supervisors: isAmi ? ['beto', 'claudia'] : null,
         status: freeExtra ? 'available_extra' : 'pending', photo: null, completedAt: null, rejectReason: null
@@ -2530,6 +2535,7 @@
               </div>
             </div>
             <div class="flex items-center gap-2">
+              <button type="button" onclick="openHelper()" aria-label="Abrir Compa de casa" class="rounded-xl bg-teal-700 text-white px-2.5 py-1.5 text-xs font-bold">💬 <span class="hidden sm:inline">Compa</span></button>
               <button id="sync-indicator" type="button" onclick="openSyncDetails()" class="rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${syncStatus === 'synced' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">${({ connecting: 'Conectando', synced: 'Al día', saving: 'Guardando', offline: 'Sin conexión', conflict: 'Revisar cambios', error: 'Guardado pendiente' })[syncStatus]}</button>
               <span id="live-clock" class="hidden sm:inline-block px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-semibold text-slate-500 tabular-nums">--:--</span>
               ${incomingPayments ? `<button onclick="openMyPayments()" class="bg-amber-100 text-amber-900 rounded-xl px-2.5 py-2 text-xs font-bold">Pagos (${incomingPayments})</button>` : ''}
@@ -2632,8 +2638,6 @@
         .sort((a, b) => parseTimeToMinutes(a.dueTime) - parseTimeToMinutes(b.dueTime))[0];
 
       return `
-          ${renderMyWildcards()}
-          ${renderFreeExtras()}
         
         <div class="space-y-6 animate-pop">
           <div class="rounded-3xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4" style="background:${user.color}66;border-color:${user.border};">
@@ -2871,6 +2875,7 @@
 
       return `
         <div class="space-y-6 animate-pop">
+          ${currentUserId !== 'amisadai' ? '<button onclick="openExtraProposal()" class="rounded-xl bg-teal-700 text-white px-4 py-2 text-sm font-bold">Proponer extra</button>' : ''}
           ${renderFreeExtras()}
           <div class="bg-amber-50 border border-amber-200 rounded-3xl p-5">
             <h2 class="text-xl font-extrabold text-amber-900">Quehaceres libres</h2>
@@ -3247,12 +3252,15 @@
             <div class="bg-white rounded-3xl border border-slate-200 p-5">
               <h3 class="font-bold text-slate-900 text-sm mb-3">Crear tarea extra</h3>
               <form onsubmit="adminAddExtra(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+                <label class="sm:col-span-2 lg:col-span-4 font-bold">Plantilla opcional<select onchange="fillExtraTemplate(this)" class="block w-full border rounded-xl p-2 mt-1"><option value="">Escribir mi propia tarea</option>${EXTRA_TEMPLATES.map((t,i) => `<option value="${i}">${escapeHtml(t.title)}</option>`).join('')}</select></label>
                 <input id="extra-title" type="text" placeholder="Ej. Limpiar ventana rayada" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
                 <select id="extra-mode" onchange="toggleExtraMode()" class="px-3 py-2 rounded-xl border border-slate-300 bg-white"><option value="assigned">Asignada · obligatoria</option><option value="free">Libre · para quien la tome</option></select>
                 <select id="extra-assignee" class="px-3 py-2.5 rounded-xl border border-slate-300 bg-white">${FAMILY.map(p => `<option value="${p.id}">${p.name}${p.id === 'amisadai' ? ' (Beto y Claudia)' : ''}</option>`).join('')}</select>
                 <select id="extra-day" class="px-3 py-2.5 rounded-xl border border-slate-300 bg-white">${DAYS.map(d => `<option value="${d}" ${d === getTodayName() ? 'selected' : ''}>${d}</option>`).join('')}</select>
                 <button type="submit" class="py-2.5 rounded-xl bg-slate-900 text-white font-bold">Crear extra</button>
                 <input id="extra-desc" type="text" placeholder="Detalle opcional" class="sm:col-span-2 lg:col-span-4 px-3 py-2 rounded-xl border border-slate-200" />
+                <label class="sm:col-span-2 lg:col-span-4 font-bold">Pasos opcionales, uno por línea<textarea id="extra-steps" rows="2" class="block w-full border rounded-xl p-2"></textarea></label>
+                <label class="flex gap-2 items-center"><input id="extra-photo" type="checkbox" checked> Pedir foto</label>
                 <label class="font-bold">Valor al completar (opcional)<input id="extra-value" type="number" min="0" step="1" placeholder="0" class="block w-full border rounded-xl p-2" /></label>
                 <label class="font-bold">Cargo si no se realiza<input id="extra-failure" type="number" min="0" step="1" placeholder="Automático" class="block w-full border rounded-xl p-2" /></label>
                 <p class="sm:col-span-2 lg:col-span-4 text-slate-500">El valor completo se paga a quien la realiza. Las extras libres aprobadas dan un crédito. El cargo solo aplica si alguien quedó encargado.</p>
@@ -3315,6 +3323,9 @@
           </div>
           <div class="flex flex-wrap gap-2 items-start">
             ${renderAdminFund()}
+            ${renderRewardRequests(true)}
+            ${renderHelpRequests()}
+            ${renderExtraProposals()}
             <button type="button" onclick="resetFamilyWeek()" class="rounded-xl bg-rose-700 hover:bg-rose-800 text-white px-3.5 py-2 text-xs font-bold">Reiniciar pendientes</button>
           </div>
           ${content}
@@ -3407,38 +3418,7 @@
       ).join('') : '<span class="text-xs text-slate-500">Todavía no hay logros. El primero llega con una tarea aprobada.</span>';
     }
 
-    function renderProfiles() {
-      return `
-        <div class="space-y-5">
-          <section class="rounded-3xl bg-teal-50 border border-teal-200 p-5 space-y-3">
-            <h2 class="text-2xl font-extrabold text-teal-950">Familia y avatares</h2>
-            <p class="text-sm text-teal-900">Cada perfil puede elegir su foto, su personaje y su color.</p>
-            <button type="button" onclick="openProfileEditor()" class="rounded-xl bg-teal-700 text-white px-4 py-2.5 text-sm font-bold">Editar mi avatar</button>
-            ${currentUserId !== 'amisadai' ? `<div class="bg-white rounded-xl p-3 text-sm">
-              <p>Mi balance · <strong>${fmtMoney(getBalance(currentUserId))}</strong></p>
-              <p>Mi deuda · <strong>${fmtMoney(getPersonDebtUnpaid(currentUserId))}</strong></p>
-              <button onclick="openMyPayments()" class="mt-2 text-teal-800 font-bold">Mis pagos y confirmaciones</button>
-            </div>` : ''}
-          </section>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            ${FAMILY.map(p => {
-              const player = appState.boardGame.players[p.id];
-              return `<section class="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
-                <div class="flex items-center gap-3">${avatar(p.id, 'lg')}<div>
-                  <h3 class="font-extrabold text-slate-900">${p.name} ${p.id === currentUserId ? '· Tú' : ''}</h3>
-                  <p class="text-xs text-slate-500">${player?.points || 0} puntos · ${player?.wins || 0} victorias</p>
-                </div></div>
-                <div class="flex flex-wrap gap-1.5">${renderProfileBadges(p.id)}</div>
-              </section>`;
-            }).join('')}
-          </div>
-          <section class="bg-white rounded-3xl border border-slate-200 p-4 space-y-2">
-            <h3 class="font-extrabold text-slate-900">Cómo conseguir logros</h3>
-            ${Object.values(BOARD_BADGES).map(([icon, name, description]) => `<p class="text-xs text-slate-600"><strong>${icon} ${name}</strong> · ${description}</p>`).join('')}
-            <p class="text-xs text-slate-500">Una semana impecable suma 5 puntos de juego. Un atraso baja 2 casillas y activa el logro de recuperación. Los puntos no cambian tu dinero.</p>
-          </section>
-        </div>`;
-    }
+    function renderProfiles() { return renderFamilyDirectory(); }
 
     window.openProfileEditor = () => {
       if (!currentUserId) return;
@@ -3608,6 +3588,13 @@
         `;
       }
 
+      if (modal.type === 'extra-proposal') return renderExtraProposal();
+      if (modal.type === 'family-helper') return renderHelper();
+      if (modal.type === 'family-reminder') return renderReminder();
+      if (modal.type === 'member-profile') return renderMemberProfile(modal.data.pid);
+      if (modal.type === 'family-completion') return renderCompletion(modal.data.id,modal.data.person);
+      if (modal.type === 'family-plan') return renderTaskPlan(modal.data.id);
+      if (modal.type === 'reward-request') return renderRewardRequest(modal.data.reward);
       if (modal.type === 'family-reward') return renderFamilyReward(modal.data.reward);
       if (modal.type === 'pool-resolution') return renderPoolResolution(modal.data.id);
       if (modal.type === 'personal-confirm') return renderPersonalConfirmation(modal.data.id);
@@ -3712,7 +3699,7 @@
                   <img id="detail-photo-preview" alt="Vista previa de la foto" ${tempPhoto ? `src="${tempPhoto}"` : ''} class="${tempPhoto ? '' : 'hidden'} w-full max-h-52 object-contain rounded-xl mx-auto" />
                   <div id="detail-photo-placeholder" class="${tempPhoto ? 'hidden' : ''}">
                     <div class="text-2xl">📸</div>
-                    <div class="text-xs font-bold text-slate-700">Una foto del resultado y listo</div>
+                    <div class="text-xs font-bold text-slate-700">${t.photoOptional ? 'Foto opcional' : 'Una foto del resultado y listo'}</div>
                   </div>
                   <div class="grid grid-cols-2 gap-2">
                     <label class="relative cursor-pointer rounded-xl bg-teal-700 text-white px-3 py-2.5 text-xs font-bold focus-within:ring-2 focus-within:ring-teal-400">
@@ -3730,6 +3717,9 @@
               ` : t.photo ? `<img src="${t.photo}" class="w-full max-h-60 object-cover rounded-2xl border border-slate-200" />` : ''}
 
               <div class="flex flex-col gap-2">
+                ${currentUserId !== 'amisadai' && t.assigneeId !== currentUserId && canWorkTaskToday(t) && ['pending','open_pool','overdue'].includes(t.status) ? `<button onclick="offerTaskHelp('${t.id}')" class="bg-violet-50 border border-violet-200 rounded-xl p-2.5 text-sm font-bold">Informar que ayudé</button>` : ''}
+                ${isSupervisor(currentUserId) && t.status === 'pending' && !t.previousWeekStart ? `<button onclick="adminPlanTask('${t.id}')" class="bg-teal-50 border border-teal-200 rounded-xl p-2.5 text-sm font-bold">Planificar o intercambiar</button>` : ''}
+                ${isSupervisor(currentUserId) && !t.previousWeekStart && ['pending','review','overdue','open_pool','failed_pool'].includes(t.status) ? `<button onclick="adminCompleteTask('${t.id}')" class="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-sm font-bold">Registrar quién la realizó</button>` : ''}
                 ${t.extraDate ? `<p class="text-xs font-bold text-violet-800">Extra obligatoria · Hasta las 11:59 PM · Valor completo: ${fmtMoney(t.adminValue || 0)}${t.freeExtra ? ' · 1 crédito al aprobarse' : ''}</p>` : ''}
                 ${isSupervisor(currentUserId) && t.status === 'review' ? `<button onclick="adminApprovePhoto('${t.id}')" class="bg-emerald-700 text-white rounded-xl p-2.5 font-bold text-sm">Aprobar foto</button><button onclick="openRejectModal('${t.id}')" class="bg-rose-50 text-rose-800 rounded-xl p-2.5 font-bold text-sm">Rechazar foto</button>` : ''}
                 ${isSupervisor(currentUserId) && isOpenPool && t.fromDeserterId ? `<button onclick="adminReturnReleasedTask('${t.id}')" class="bg-teal-700 text-white rounded-xl p-2.5 font-bold text-sm">Devolver a ${escapeHtml(getPersonName(t.fromDeserterId))} · 2 h</button>` : ''}
@@ -3743,7 +3733,7 @@
                   <button onclick="claimPoolTask('${t.id}')" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold">Agarrar tarea (+${fmtMoney(t.bountyAmount)})</button>
                 ` : ''}
                 ${canSubmit ? `
-                  <button id="detail-confirm-btn" onclick="confirmTaskWithPhoto('${t.id}')" ${tempPhoto && (t.checklist || []).every((_, i) => !!tempChecks[i]) ? '' : 'disabled'} class="w-full py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white text-sm font-bold">Enviar a revisión</button>
+                  <button id="detail-confirm-btn" onclick="confirmTaskWithPhoto('${t.id}')" ${(t.photoOptional || tempPhoto) && (t.checklist || []).every((_, i) => !!tempChecks[i]) ? '' : 'disabled'} class="w-full py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white text-sm font-bold">Enviar a revisión</button>
                   ${!t.fromDeserterId && !t.extraDate ? `<button onclick="openSwapFromDetail('${t.id}')" class="w-full py-2.5 rounded-xl bg-purple-50 text-purple-800 border border-purple-200 text-sm font-bold">Pedir cambio</button>` : ''}
                 ` : ''}
                 ${isSupervisor(currentUserId) && isTaskInGracePeriod(t) && t.assigneeId && t.assigneeId !== 'mama' && t.assigneeId !== 'amisadai' ? `
@@ -3849,6 +3839,7 @@
     function render() {
       const root = document.getElementById('app');
       if (!root || !appState) return;
+      rememberPersonalView();
       const tabScroll = document.getElementById('main-tabs')?.scrollLeft || 0;
       if (!currentUserId) {
         root.innerHTML = renderLogin();
@@ -3860,6 +3851,7 @@
       else if (activeTab === 'semanal') body = renderSemanal();
       else if (activeTab === 'juego') body = renderBoardGame();
       else if (activeTab === 'perfiles') body = renderProfiles();
+      else if (activeTab === 'preferencias') body = renderPersonalSettings();
       else if (activeTab === 'libres') body = renderLibres();
       else if (activeTab === 'cambios') body = renderCambios();
       else if (activeTab === 'notifs') body = renderNotificaciones();
