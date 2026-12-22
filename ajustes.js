@@ -423,7 +423,7 @@ function renderAdminProfiles() {
             ${t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="adminReactivateTask('${t.id}')" class="bg-teal-700 text-white rounded-lg px-3 py-2">Reactivar · 2 h</button>` : ''}
             ${t.current && t.status === 'pending' && !t.previousWeekStart ? `<button onclick="adminPlanTask('${t.id}')" class="bg-teal-50 rounded-lg px-3 py-2">Planificar</button>` : ''}
             ${t.current && t.status === 'pending' && !t.previousWeekStart && !t.reopenedUntil ? `<button onclick="openProfileEdit('${t.id}')" class="bg-teal-50 text-teal-800 rounded-lg px-3 py-2">Editar</button>` : ''}
-            ${t.current && t.status === 'open_pool' ? `<button onclick="adminReturnReleasedTask('${t.id}')" class="bg-teal-50 text-teal-800 rounded-lg px-3 py-2">Devolver</button>` : ''}
+            ${t.current && !t.previousWeekStart && ['open_pool','failed_pool'].includes(t.status) && !t.assigneeId && t.fromDeserterId ? `<button onclick="adminReturnReleasedTask('${t.id}')" class="bg-teal-50 text-teal-800 rounded-lg px-3 py-2">Devolver</button>` : ''}
             ${t.current && t.status === 'open_pool' ? `<button onclick="openPoolResolution('${t.id}')" class="bg-amber-50 text-amber-900 rounded-lg px-3 py-2">Resolver</button>` : ''}
             ${t.current && t.status === 'pending' && !t.isWildcard && !t.fromDeserterId && !['mama','amisadai'].includes(person.id) ? `<button onclick="adminMarkNotDone('${t.id}')" class="bg-rose-50 text-rose-800 rounded-lg px-3 py-2">No realizada</button>` : ''}
           </div>
@@ -763,10 +763,10 @@ function findReleaseRecord(t) {
   };
 }
 
-window.adminReturnReleasedTask = async taskId => {
+window.adminReturnReleasedTask = async (taskId, approvedReason = null) => {
   if (!isSupervisor(currentUserId)) return;
   const t = appState.tasks.find(x => x.id === taskId);
-  if (!t || t.previousWeekStart || t.status !== 'open_pool' || t.assigneeId || !t.fromDeserterId) return;
+  if (!t || t.previousWeekStart || !['open_pool','failed_pool'].includes(t.status) || t.assigneeId || !t.fromDeserterId) return;
   const record = findReleaseRecord(t);
   const debt = appState.obligations.find(o => o.id === record.obligationId && o.debtorId === record.personId);
   if (!debt && record.amount > 0)
@@ -774,10 +774,10 @@ window.adminReturnReleasedTask = async taskId => {
   if (appState.pendingTransfers.some(x => x.debtorId === record.personId && ['pending','scheduled'].includes(x.status)))
     return showToast('Resuelve primero el pago en revisión de este perfil.', 'warning');
   const amount = Math.min(wholeAmount(record.amount), debt ? obligationRemaining(debt) + scheduledDebtAmount(debt) : 0);
-  const decision = await askStyledDecision('Devolver tarea', t.title + ' volverá a ' + getPersonName(record.personId) +
+  const decision = approvedReason != null ? {confirmed:true,reason:approvedReason} : await askStyledDecision('Devolver tarea', t.title + ' volverá a ' + getPersonName(record.personId) +
     ' con 2 horas. Se cancelarán ' + fmtMoney(amount) + ' pendientes. Los pagos anteriores se conservan.',
     {reason:true,label:'Devolver tarea'});
-  if (!decision.confirmed || t.status !== 'open_pool' || t.assigneeId) return;
+  if (!decision.confirmed || !['open_pool','failed_pool'].includes(t.status) || t.assigneeId) return;
   const reason = decision.reason;
   if (debt && amount) {
     const cancelled = cancelScheduledDebt(debt, amount);
@@ -923,7 +923,9 @@ function findReactivationTask(id) {
 
 window.requestReactivation = async () => {
   const t = findReactivationTask(modal?.data?.taskId);
-  if (!t || t.previousWeekStart || t.assigneeId !== currentUserId || t.status !== 'overdue' || t.fromDeserterId) return;
+  const ownOverdue = t && t.assigneeId === currentUserId && t.status === 'overdue' && !t.fromDeserterId;
+  const ownReleased = t && !t.assigneeId && t.fromDeserterId === currentUserId && ['open_pool','failed_pool'].includes(t.status);
+  if (!t || t.previousWeekStart || (!ownOverdue && !ownReleased)) return;
   if (appState.reactivationRequests.some(r => r.taskId === t.id && r.status === 'pending'))
     return showToast('Ya tienes una solicitud pendiente.', 'info');
   const decision = await askStyledDecision('Solicitar reactivación', 'Pide dos horas adicionales para ' + t.title + '.',
@@ -935,16 +937,27 @@ window.requestReactivation = async () => {
     taskId: t.id, personId: currentUserId, title: t.title, reason: reason.slice(0, 240),
     status: 'pending', createdAt: new Date().toISOString()
   });
-  addNotification('giovanni', 'schedule', 'Solicitud de reactivación',
+  for (const supervisor of ['giovanni','mama','papa']) addNotification(supervisor, 'schedule', 'Solicitud de reactivación',
     getPersonName(currentUserId) + ' solicita reactivar ' + t.title + '.', t.id);
   modal = null; safeSave(); render(); showToast('Solicitud enviada a supervisión.');
 };
 
-window.respondReactivation = (id, accept) => {
+window.respondReactivation = async (id, accept) => {
   if (!isSupervisor(currentUserId)) return;
   const r = appState.reactivationRequests.find(x => x.id === id && x.status === 'pending');
   if (!r) return;
   const source = findReactivationTask(r.taskId);
+  if (source && !source.previousWeekStart && !source.assigneeId && source.fromDeserterId === r.personId &&
+      ['open_pool','failed_pool'].includes(source.status)) {
+    if (accept) {
+      await window.adminReturnReleasedTask(source.id, r.reason || 'Solicitud aprobada');
+      if (source.status !== 'pending' || source.assigneeId !== r.personId) return;
+    }
+    r.status = accept ? 'accepted' : 'rejected';
+    r.resolvedBy = currentUserId; r.resolvedAt = new Date().toISOString();
+    if (!accept) addNotification(r.personId,'schedule','Solicitud rechazada','No se devolvió ' + r.title + '.',r.taskId);
+    modal = null; safeSave(); render(); return;
+  }
   if (!source || source.previousWeekStart || source.status !== 'overdue' || source.assigneeId !== r.personId) {
     r.status = 'rejected'; safeSave(); render(); return showToast('La tarea ya cambió de estado.', 'warning');
   }
