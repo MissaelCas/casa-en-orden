@@ -1,4 +1,261 @@
 // Solicitudes y ajustes manuales del calendario familiar.
+function askStyledDecision(title, message, options = {}) {
+  return new Promise(resolve => {
+    const previous = modal;
+    modal = {type:'styled-decision', data:{title, message, options, previous, resolve}};
+    render();
+  });
+}
+
+window.finishStyledDecision = confirmed => {
+  if (modal?.type !== 'styled-decision') return;
+  const data = modal.data;
+  const reason = document.getElementById('decision-reason')?.value.trim() || '';
+  if (confirmed && data.options.reason && !reason) return showToast('Escribe un motivo para continuar.', 'warning');
+  modal = data.previous; data.resolve({confirmed, reason}); render();
+};
+
+function renderStyledDecision(data) {
+  return `<div class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onclick="finishStyledDecision(false)">
+    <form onsubmit="event.preventDefault(); finishStyledDecision(true)" onclick="event.stopPropagation()" class="bg-white rounded-3xl p-6 w-full max-w-md shadow-xl space-y-4">
+      <div><p class="text-xs font-bold text-teal-700 uppercase">Confirmación</p>
+        <h3 class="text-xl font-extrabold text-slate-900">${escapeHtml(data.title)}</h3></div>
+      <p class="text-sm text-slate-600 whitespace-pre-line">${escapeHtml(data.message)}</p>
+      ${data.options.reason ? '<label class="block text-xs font-bold">Motivo<textarea id="decision-reason" maxlength="240" required class="block w-full border rounded-xl p-3 mt-1"></textarea></label>' : ''}
+      <div class="flex gap-2">
+        <button type="button" onclick="finishStyledDecision(false)" class="flex-1 bg-slate-100 rounded-xl p-2.5 text-sm font-bold">Cancelar</button>
+        <button type="submit" class="flex-1 bg-teal-700 text-white rounded-xl p-2.5 text-sm font-bold">${escapeHtml(data.options.label || 'Confirmar')}</button>
+      </div>
+    </form></div>`;
+}
+
+function nextLocalMidnight(at = Date.now()) {
+  const d = new Date(at);
+  d.setHours(24, 0, 0, 0);
+  return d.toISOString();
+}
+
+function scheduledDebtAmount(o) {
+  return o?.settlementStatus === 'scheduled' ? wholeAmount(o.scheduledAmount) : 0;
+}
+
+function cancelScheduledDebt(o, requested) {
+  const amount = Math.min(scheduledDebtAmount(o), wholeAmount(requested));
+  if (!amount) return 0;
+  o.scheduledAmount -= amount;
+  if (!o.scheduledAmount) o.settlementStatus = 'cancelled';
+  return amount;
+}
+
+function settleDailyMoney(now = Date.now()) {
+  let changed = 0;
+  for (const o of appState.obligations) {
+    if (o.settlementStatus !== 'scheduled' || Date.parse(o.settleAt) > now) continue;
+    const amount = scheduledDebtAmount(o);
+    o.settlementStatus = 'settled'; o.amount = amount;
+    const offset = Math.min(getBalance(o.debtorId), amount);
+    o.paid = offset;
+    if (offset) {
+      appState.balances[o.debtorId] = getBalance(o.debtorId) - offset;
+      appState.balances[o.beneficiaryId] = getBalance(o.beneficiaryId) + offset;
+      addMovement(o.debtorId, 'auto_deduct', -offset, 'Cierre diario: ' + o.reason, o.beneficiaryId, null, o.id + '-offset', o.settleAt);
+      addMovement(o.beneficiaryId, 'earning', offset, 'Cierre diario: ' + o.reason, o.debtorId, null, o.id + '-credit', o.settleAt);
+    }
+    if (amount > offset) addMovement(o.debtorId, 'debt', amount - offset, 'Cierre diario: ' + o.reason, o.beneficiaryId, null, o.id + '-debt', o.settleAt);
+    changed++;
+  }
+  for (const p of appState.pendingTransfers) {
+    if (p.status !== 'scheduled' || Date.parse(p.settleAt) > now) continue;
+    const applied = applyPersonalPayment(p.debtorId, p.beneficiaryId, p.receivedAmount, p.method || 'transfer', p.proof);
+    p.appliedAmount = applied;
+    p.status = applied === 0 ? 'rejected' : applied < p.amount ? 'partial' : 'approved';
+    changed++;
+  }
+  for (const entry of appState.dailyRewards || []) {
+    if (entry.status !== 'scheduled' || Date.parse(entry.settleAt) > now) continue;
+    entry.status = 'settled';
+    appState.balances[entry.personId] = getBalance(entry.personId) + entry.amount;
+    addMovement(entry.personId, 'earning', entry.amount, entry.reason, entry.relatedPersonId || null, null, entry.id + '-reward', entry.settleAt);
+    changed++;
+  }
+  return changed;
+}
+
+function queueDailyReward(personId, amount, reason, relatedPersonId, key, at = Date.now()) {
+  amount = wholeAmount(amount);
+  if (!amount) return;
+  if (!appState.dailyRewards) appState.dailyRewards = [];
+  if (appState.dailyRewards.some(r => r.id === key)) return;
+  appState.dailyRewards.push({ id:key, personId, amount, reason, relatedPersonId,
+    status:'scheduled', settleAt:nextLocalMidnight(at) });
+}
+
+function availablePaymentDebt(payer, recipient) {
+  const due = getDebtBreakdownByBeneficiary(payer)[recipient] || 0;
+  const reserved = appState.pendingTransfers.filter(p => p.status === 'scheduled' &&
+    p.debtorId === payer && p.beneficiaryId === recipient).reduce((s,p) => s + (p.receivedAmount || 0), 0);
+  return Math.max(0, due - reserved);
+}
+
+function renderDailyCloseInfo(pid) {
+  const charges = appState.obligations.filter(o => o.debtorId === pid).reduce((s,o) => s + scheduledDebtAmount(o), 0);
+  const incoming = appState.obligations.filter(o => o.beneficiaryId === pid).reduce((s,o) => s + scheduledDebtAmount(o), 0);
+  const payments = appState.pendingTransfers.filter(p => p.status === 'scheduled' &&
+    (p.debtorId === pid || p.beneficiaryId === pid)).reduce((s,p) => s + (p.receivedAmount || 0), 0);
+  return charges || payments || incoming ? `<div class="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
+    Cierre de medianoche · Cargos propios ${fmtMoney(charges)} · Cargos a favor ${fmtMoney(incoming)} · Pagos por aplicar ${fmtMoney(payments)}.
+  </div>` : '';
+}
+
+window.adminAdjustBoardPosition = async e => {
+  e.preventDefault();
+  if (!isSupervisor(currentUserId)) return;
+  const f = new FormData(e.target), pid = String(f.get('person') || '');
+  const position = Number(f.get('position')), reason = String(f.get('reason') || '').trim();
+  const game = appState.boardGame, player = game.players[pid];
+  if (!player || !Number.isInteger(position) || position < 1 || position >= BOARD_FINISH || !reason)
+    return showToast('Revisa la casilla y el motivo.', 'warning');
+  if (game.winnerId === pid) return showToast('La ronda ya terminó. Conserva su resultado.', 'warning');
+  const decision = await askStyledDecision('Ajustar ficha', getPersonName(pid) + ' pasará de la casilla ' + player.position +
+    ' a la ' + position + '. Sus puntos y victorias se conservan.');
+  if (!decision.confirmed) return;
+  const from = player.position; player.position = position;
+  game.recent.unshift({id:'adjust-' + Date.now() + '-' + pid, userId:pid, from, to:position, landing:position, kind:'adjustment', round:game.round});
+  game.recent = game.recent.slice(0,12);
+  logAdminAdjustment('board_position', {personId:pid}, reason);
+  safeSave(); render(); showToast('Ficha ajustada.');
+};
+
+function renderBoardAdjustment(pid) {
+  const player = appState.boardGame.players[pid];
+  if (!player) return '';
+  return `<details class="bg-white border rounded-2xl p-3">
+    <summary class="cursor-pointer text-sm font-bold">Juego · ajustar ficha</summary>
+    <form onsubmit="adminAdjustBoardPosition(event)" class="space-y-2 mt-3 text-xs">
+      <input type="hidden" name="person" value="${pid}" />
+      <label class="block font-bold">Casilla actual · ${player.position}
+        <input name="position" type="number" min="1" max="${BOARD_FINISH - 1}" value="${player.position}" required class="block w-full border rounded-lg p-2" />
+      </label>
+      <input name="reason" required placeholder="Motivo del ajuste" class="w-full border rounded-lg p-2" />
+      <button class="bg-teal-700 text-white rounded-lg px-3 py-2 font-bold">Revisar ajuste</button>
+    </form>
+  </details>`;
+}
+
+function ensureDailyWildcards() {
+  if (isBeforeWeekStart() || !appState?.tasks) return 0;
+  const today = getTodayName(), iso = toLocalISODate();
+  if (iso >= addDaysISO(appState.weekStartDate,7)) return 0;
+  const ideas = [
+    ['Organizar la alacena', 'Ordena una sección de la alacena y revisa que quede limpia.'],
+    ['Limpieza detallada de repisas', 'Limpia las repisas accesibles y devuelve cada objeto a su lugar.'],
+    ['Clasificar objetos acumulados', 'Clasifica una caja de objetos y deja despejada el área.']
+  ];
+  let added = 0;
+  for (const p of FAMILY.filter(p => !['mama','amisadai'].includes(p.id))) {
+    const id = 'wild-' + iso + '-' + p.id;
+    if (appState.tasks.some(t => t.id === id) ||
+        appState.tasks.some(t => !t.previousWeekStart && !t.isWildcard &&
+          (t.assigneeId === p.id || t.fromDeserterId === p.id) && t.day === today && t.status !== 'excused')) continue;
+    const idea = ideas[(DAYS.indexOf(today) + FAMILY.indexOf(p)) % ideas.length];
+    appState.tasks.push({ id, day:today, slot:'Semanal', dueTime:'11:59 PM', title:idea[0],
+      description:idea[1] + ' El comodín es opcional y no genera deuda si no lo haces.',
+      photoReq:'Foto del resultado.', checklist:['Separé los objetos por tipo', 'Limpié el área accesible', 'Ordené y revisé el resultado'],
+      assigneeId:p.id, originalOwnerId:p.id, status:'pending', isExtra:true, isWildcard:true,
+      wildcardDate:iso, photo:null, completedAt:null });
+    added++;
+  }
+  return added;
+}
+
+function releaseExpiredTask(t) {
+  const deadline = taskDueTimestamp(t);
+  if (t.isWildcard) {
+    t.status = 'excused'; t.excusedReason = 'Comodín opcional sin completar';
+    return;
+  }
+  if (t.fromDeserterId) {
+    t.status = 'failed_pool';
+    t.closedReason = 'El rescate no se completó';
+    return;
+  }
+  const owner = t.assigneeId;
+  if (!owner) return;
+  const charge = t.reopenedUntil && t.reactivationCharge != null ? wholeAmount(t.reactivationCharge) : getTaskCost(owner);
+  recordBoardSetback(t);
+  const res = createDebtWithAutoOffset(owner, 'mama', charge, 'Tarea sin realizar: ' + t.title, t.title, t.id, deadline);
+  const record = { id:'rel-auto-' + t.id + '-' + deadline, taskId:t.id, personId:owner,
+    obligationId:res.obligationId || null, amount:charge, kind:'automatic', status:'released',
+    weekStart:t.previousWeekStart || appState.weekStartDate, createdAt:new Date(deadline).toISOString() };
+  appState.releaseRecords.unshift(record);
+  t.fromDeserterId = owner; t.assigneeId = null; t.status = 'open_pool'; t.bountyAmount = charge;
+  t.autoReleased = true; t.poolClosesAt = nextLocalMidnight(deadline); t.reopenedUntil = null;
+  addNotification(owner, 'schedule', 'Tarea liberada automáticamente',
+    t.title + ' pasó a Libres. El cargo se procesa en el cierre diario.', t.id, 'release-' + t.id + '-' + deadline);
+}
+
+function closeUnclaimedTask(t) {
+  if (t.status !== 'open_pool') return false;
+  t.status = 'failed_pool'; t.closedReason = 'Nadie completó la tarea';
+  // El cargo de la persona original ya está registrado o programado.
+  const cutoff = t.poolClosesAt || nextLocalMidnight(taskDueTimestamp(t));
+  appState.missedLog.unshift({id:'pool-close-' + cutoff + '-' + t.id, taskTitle:t.title,
+    day:t.day, dueTime:t.dueTime, personId:t.fromDeserterId, note:'Cierre diario · nadie realizó la tarea', at:cutoff});
+  return true;
+}
+
+window.openPoolResolution = id => {
+  if (!isSupervisor(currentUserId)) return;
+  const t = appState.tasks.find(x => x.id === id);
+  if (!t || t.status !== 'open_pool') return;
+  modal = {type:'pool-resolution', data:{id}}; render();
+};
+
+window.resolvePoolTask = async (id, action) => {
+  if (!isSupervisor(currentUserId)) return;
+  const t = appState.tasks.find(x => x.id === id && x.status === 'open_pool');
+  if (!t || !['close','archive'].includes(action)) return;
+  const linked = findReleaseRecord(t);
+  const hasDebt = appState.obligations.some(o => o.id === linked.obligationId);
+  const decision = await askStyledDecision(action === 'archive' ? 'Archivar tarea' : 'Cerrar tarea',
+    action === 'archive' ? (hasDebt ? 'Se retirará de Libres y se cancelará el cargo pendiente. Los pagos anteriores se conservan.' :
+      'Se retirará de Libres. No se identificó el cargo original, por lo que se conservarán los movimientos existentes.') :
+      'Se marcará que nadie realizó la tarea. Se conservará el cargo para Mamá.', {label:'Confirmar cierre'});
+  if (!decision.confirmed || t.status !== 'open_pool') return;
+  if (action === 'archive') {
+    const record = findReleaseRecord(t);
+    const debt = appState.obligations.find(o => o.id === record.obligationId);
+    if (appState.pendingTransfers.some(p => p.debtorId === record.personId && ['pending','scheduled'].includes(p.status)))
+      return showToast('Resuelve primero los pagos pendientes de este perfil.', 'warning');
+    if (debt) {
+      const cancelled = cancelScheduledDebt(debt, record.amount);
+      const forgiven = Math.min(record.amount - cancelled, obligationRemaining(debt));
+      if (forgiven) debt.forgiven = (Number(debt.forgiven) || 0) + forgiven;
+    }
+    record.status = 'archived'; t.status = 'excused'; t.excusedReason = 'Archivada por supervisión';
+  } else closeUnclaimedTask(t);
+  logAdminAdjustment('pool_closed', {taskId:t.id, personId:t.fromDeserterId, title:t.title},
+    action === 'archive' ? 'Archivada sin cargo pendiente' : 'Nadie realizó la tarea');
+  modal = null; safeSave(); render(); showToast(action === 'archive' ? 'Tarea archivada.' : 'Tarea cerrada.');
+};
+
+function renderPoolResolution(id) {
+  const t = appState.tasks.find(x => x.id === id && x.status === 'open_pool');
+  if (!t || !isSupervisor(currentUserId)) return '';
+  return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="closeModal()">
+    <div class="bg-white rounded-3xl p-6 w-full max-w-md shadow-xl space-y-3" onclick="event.stopPropagation()">
+      <h3 class="text-lg font-extrabold">Resolver tarea libre</h3>
+      <p class="text-sm text-slate-600">${escapeHtml(t.title)} · ${escapeHtml(getPersonName(t.fromDeserterId))}</p>
+      <button onclick="resolvePoolTask('${id}','close')" class="w-full text-left rounded-xl bg-amber-50 border border-amber-200 p-3">
+        <strong class="text-sm">Nadie la hizo</strong><span class="block text-xs text-slate-600">Cierra la tarea y conserva el cargo para Mamá.</span>
+      </button>
+      <button onclick="resolvePoolTask('${id}','archive')" class="w-full text-left rounded-xl bg-teal-50 border border-teal-200 p-3">
+        <strong class="text-sm">Archivar sin cargo pendiente</strong><span class="block text-xs text-slate-600">Retira la tarea de Libres y cancela o condona su cargo pendiente. Conserva pagos anteriores.</span>
+      </button>
+      <button onclick="closeModal()" class="w-full bg-slate-100 rounded-xl p-2 text-sm font-bold">Cancelar</button>
+    </div></div>`;
+}
+
 let adminProfileId = null;
 let adminProfileSection = 'tasks';
 let adminProfileFilter = 'all';
@@ -88,7 +345,7 @@ function renderProfileArchive(id) {
     </div></div>`;
 }
 
-window.adminForgiveProfileDebt = e => {
+window.adminForgiveProfileDebt = async e => {
   e.preventDefault();
   if (!isSupervisor(currentUserId)) return;
   const form = new FormData(e.target);
@@ -96,9 +353,9 @@ window.adminForgiveProfileDebt = e => {
   const amount = Number(form.get('amount')), reason = String(form.get('reason') || '').trim();
   if (!debt || !Number.isSafeInteger(amount) || amount < 1 || amount > obligationRemaining(debt) || !reason)
     return showToast('Revisa el importe y escribe un motivo.', 'warning');
-  if (appState.pendingTransfers.some(p => p.debtorId === debt.debtorId && p.status === 'pending'))
+  if (appState.pendingTransfers.some(p => p.debtorId === debt.debtorId && ['pending','scheduled'].includes(p.status)))
     return showToast('Primero resuelve los pagos pendientes de este perfil.', 'warning');
-  if (!confirm('¿Condonar ' + fmtMoney(amount) + ' a ' + getPersonName(debt.debtorId) + '?')) return;
+  if (!(await askStyledDecision('Condonar deuda', fmtMoney(amount) + ' de ' + getPersonName(debt.debtorId), {label:'Condonar'})).confirmed) return;
   debt.forgiven = (Number(debt.forgiven) || 0) + amount;
   logAdminAdjustment('debt_forgiven', { personId: debt.debtorId, amount, obligationIds: [debt.id] }, reason);
   addMovement(debt.debtorId, 'forgiveness', amount, 'Deuda condonada: ' + reason, currentUserId);
@@ -155,6 +412,7 @@ function renderAdminProfiles() {
         <button onclick="setAdminProfileSection('debts')" class="rounded-xl px-4 py-2 text-sm font-bold ${adminProfileSection === 'debts' ? 'bg-teal-700 text-white' : 'bg-slate-100'}">Deudas y pagos</button>
       </div>
     </div>
+    ${renderBoardAdjustment(person.id)}
     ${adminProfileSection === 'tasks' ? `
       ${requests.length ? `<div class="bg-amber-50 border border-amber-200 rounded-2xl p-3 space-y-2">
         <h3 class="font-bold text-sm">Solicitudes de reactivación</h3>
@@ -176,6 +434,8 @@ function renderAdminProfiles() {
             ${t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="adminReactivateTask('${t.id}')" class="bg-teal-700 text-white rounded-lg px-3 py-2">Reactivar · 2 h</button>` : ''}
             ${t.current && t.status === 'pending' && !t.previousWeekStart && !t.reopenedUntil ? `<button onclick="openProfileEdit('${t.id}')" class="bg-teal-50 text-teal-800 rounded-lg px-3 py-2">Editar</button>` : ''}
             ${t.current && t.status === 'open_pool' ? `<button onclick="adminReturnReleasedTask('${t.id}')" class="bg-teal-50 text-teal-800 rounded-lg px-3 py-2">Devolver</button>` : ''}
+            ${t.current && t.status === 'open_pool' ? `<button onclick="openPoolResolution('${t.id}')" class="bg-amber-50 text-amber-900 rounded-lg px-3 py-2">Resolver</button>` : ''}
+            ${t.current && t.status === 'pending' && !t.isWildcard && !t.fromDeserterId && !['mama','amisadai'].includes(person.id) ? `<button onclick="adminMarkNotDone('${t.id}')" class="bg-rose-50 text-rose-800 rounded-lg px-3 py-2">No realizada</button>` : ''}
           </div>
         </article>`).join('') || '<p class="text-sm text-slate-500">No hay tareas en este filtro.</p>'}
       </div>
@@ -192,6 +452,7 @@ function renderAdminProfileDebts(pid) {
     id: p.id, amount: getDebtBreakdownByBeneficiary(p.id)[pid] || 0
   })).filter(p => p.amount > 0);
   return `<div class="space-y-3">
+    ${renderDailyCloseInfo(pid)}
     <h3 class="font-bold text-sm">Deudas de este perfil</h3>
     ${debts.map(o => `<details class="bg-white rounded-2xl border p-3 space-y-2">
       <summary class="cursor-pointer text-sm font-bold">${escapeHtml(o.taskTitle || o.reason || 'Deuda')} · ${fmtMoney(obligationRemaining(o))}</summary>
@@ -242,8 +503,8 @@ function normalizePersonalPayments(st) {
 
 function personalPaymentRecipients(pid) {
   return Object.entries(getDebtBreakdownByBeneficiary(pid))
-    .filter(([id, amount]) => id !== pid && amount > 0)
-    .map(([id, amount]) => ({ id, amount }));
+    .map(([id]) => ({ id, amount: availablePaymentDebt(pid,id) }))
+    .filter(r => r.id !== pid && r.amount > 0);
 }
 
 window.openMyPayments = () => {
@@ -364,7 +625,7 @@ window.openPersonalConfirmation = id => {
 function renderPersonalConfirmation(id) {
   const p = appState.pendingTransfers.find(x => x.id === id && x.status === 'pending');
   if (!p || p.beneficiaryId !== currentUserId || p.debtorId === currentUserId) return '';
-  const due = getDebtBreakdownByBeneficiary(p.debtorId)[currentUserId] || 0;
+  const due = availablePaymentDebt(p.debtorId,currentUserId);
   return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="closeModal()">
     <form onsubmit="confirmPersonalPayment(event, '${p.id}')" onclick="event.stopPropagation()" class="bg-white rounded-3xl p-6 w-full max-w-md space-y-3">
       <h3 class="text-lg font-extrabold">Confirmar pago recibido</h3>
@@ -402,9 +663,16 @@ window.confirmPersonalPayment = (e, id) => {
   const p = appState.pendingTransfers.find(x => x.id === id && x.status === 'pending');
   if (!p || p.beneficiaryId !== currentUserId || p.debtorId === currentUserId) return;
   const received = Number(new FormData(e.target).get('received'));
-  const due = getDebtBreakdownByBeneficiary(p.debtorId)[currentUserId] || 0;
+  const due = availablePaymentDebt(p.debtorId,currentUserId);
   if (!Number.isSafeInteger(received) || received < 0 || received > Math.min(p.amount, due))
     return showToast('Revisa el importe recibido y la deuda actual.', 'warning');
+  if (currentUserId === 'mama' && received > 0) {
+    p.receivedAmount = received; p.status = 'scheduled'; p.settleAt = nextLocalMidnight();
+    p.resolvedAt = nowStamp();
+    addNotification(p.debtorId, 'payment', 'Pago confirmado',
+      'Mamá confirmó ' + fmtMoney(received) + '. Se aplicará en el cierre de medianoche.');
+    modal = null; safeSave(); render(); return showToast('Pago confirmado para el cierre de medianoche.');
+  }
   const applied = applyPersonalPayment(p.debtorId, currentUserId, received, p.method || 'transfer', p.proof);
   p.receivedAmount = applied; p.status = applied === 0 ? 'rejected' : applied < p.amount ? 'partial' : 'approved';
   p.resolvedAt = nowStamp();
@@ -412,10 +680,10 @@ window.confirmPersonalPayment = (e, id) => {
   modal = null; safeSave(); render(); showToast('Se aplicaron ' + fmtMoney(applied) + ' a la deuda.');
 };
 
-window.rejectPersonalPayment = id => {
+window.rejectPersonalPayment = async id => {
   const p = appState.pendingTransfers.find(x => x.id === id && x.status === 'pending');
   if (!p || p.beneficiaryId !== currentUserId || p.debtorId === currentUserId) return;
-  if (!confirm('¿Rechazar el pago? La deuda quedará igual.')) return;
+  if (!(await askStyledDecision('Rechazar pago', 'La deuda quedará igual.', {label:'Rechazar'})).confirmed) return;
   p.status = 'rejected'; p.receivedAmount = 0; p.resolvedAt = nowStamp();
   addNotification(p.debtorId, 'payment', 'Pago rechazado', getPersonName(currentUserId) + ' indicó que no recibió el pago.');
   modal = null; safeSave(); render(); showToast('Pago rechazado. La deuda no cambió.');
@@ -424,12 +692,14 @@ window.rejectPersonalPayment = id => {
 function renderPersonalPayments() {
   const incoming = appState.pendingTransfers.filter(p => p.beneficiaryId === currentUserId && p.debtorId !== currentUserId && p.status === 'pending');
   const history = appState.pendingTransfers.filter(p => (p.debtorId === currentUserId || p.beneficiaryId === currentUserId) &&
-    ['pending','approved','partial','rejected'].includes(p.status));
+    ['pending','scheduled','approved','partial','rejected'].includes(p.status));
   const recipients = personalPaymentRecipients(currentUserId);
-  const labels = { pending:'Por confirmar', approved:'Confirmado', partial:'Confirmado parcialmente', rejected:'Rechazado' };
+  const actualDebts = Object.entries(getDebtBreakdownByBeneficiary(currentUserId));
+  const labels = { pending:'Por confirmar', scheduled:'Confirmado · cierre de medianoche', approved:'Confirmado', partial:'Confirmado parcialmente', rejected:'Rechazado' };
   return `<section id="personal-payments" class="bg-white rounded-3xl border border-slate-200 p-4 space-y-3">
     <h3 class="font-extrabold text-slate-900">Mis pagos y deudas</h3>
-    ${recipients.length ? recipients.map(r => `<p class="text-sm">Debo a ${escapeHtml(getPersonName(r.id))} · <strong>${fmtMoney(r.amount)}</strong></p>`).join('') : '<p class="text-xs text-slate-600">No debes dinero a otras personas.</p>'}
+    ${renderDailyCloseInfo(currentUserId)}
+    ${actualDebts.length ? actualDebts.map(([id,amount]) => `<p class="text-sm">Debo a ${escapeHtml(getPersonName(id))} · <strong>${fmtMoney(amount)}</strong></p>`).join('') : '<p class="text-xs text-slate-600">No debes dinero a otras personas.</p>'}
     ${recipients.length ? '<button onclick="openDebtTransferModal()" class="bg-teal-700 text-white rounded-xl px-4 py-2 text-sm font-bold">Registrar un abono</button>' : ''}
     <h4 class="font-bold text-sm">Pagos que debo confirmar (${incoming.length})</h4>
     ${incoming.map(p => `<div class="bg-amber-50 rounded-xl p-3 text-sm space-y-2">
@@ -447,7 +717,7 @@ function releaseCostForTask(t) {
 }
 
 function weeklyReleaseSummary(pid) {
-  const tasks = appState.tasks.filter(t => !t.previousWeekStart && !t.fromDeserterId &&
+  const tasks = appState.tasks.filter(t => !t.previousWeekStart && !t.fromDeserterId && !t.isWildcard &&
     (t.assigneeId === pid || t.originalOwnerId === pid));
   const pending = tasks.filter(t => t.assigneeId === pid && t.status === 'pending');
   const total = tasks.length || 1;
@@ -455,21 +725,23 @@ function weeklyReleaseSummary(pid) {
   return { total, unit, pending, debt: wholeAmount(pending.length * unit) };
 }
 
-window.releaseSingleTask = taskId => {
+window.releaseSingleTask = async taskId => {
   const t = appState.tasks.find(x => x.id === taskId);
-  if (!t || t.assigneeId !== currentUserId || t.status !== 'pending' || isTaskOverdue(t) ||
+  if (!t || t.isWildcard || t.assigneeId !== currentUserId || t.status !== 'pending' || isTaskOverdue(t) ||
       ['mama', 'amisadai'].includes(currentUserId)) return;
   if (t.fromDeserterId) {
-    if (!confirm('¿Devolver "' + t.title + '" a Libres? No se generará otra deuda.')) return;
+    const decision = await askStyledDecision('Devolver a Libres', t.title + '\nNo se generará otra deuda.', {label:'Devolver'});
+    if (!decision.confirmed || t.status !== 'pending') return;
     t.assigneeId = null; t.status = 'open_pool'; t.reopenedUntil = null;
     safeSave(); modal = null; render(); return showToast('La tarea volvió a Libres.');
   }
   const amount = releaseCostForTask(t);
   const balance = getBalance(currentUserId);
   const offset = Math.min(balance, amount);
-  if (!confirm('¿Liberar "' + t.title + '"?\nCargo: ' + fmtMoney(amount) +
+  const decision = await askStyledDecision('Liberar tarea', t.title + '\nCargo: ' + fmtMoney(amount) +
     '\nDescuento de balance: ' + fmtMoney(offset) + '\nDeuda pendiente nueva: ' + fmtMoney(amount - offset) +
-    '\nLa tarea quedará disponible para otra persona.')) return;
+    '\nEl cargo se procesa al cierre de medianoche.', {label:'Liberar tarea'});
+  if (!decision.confirmed || t.status !== 'pending') return;
   const res = createDebtWithAutoOffset(currentUserId, 'mama', amount,
     'Tarea liberada: ' + t.title, t.title, t.id);
   appState.releaseRecords.unshift({
@@ -479,6 +751,7 @@ window.releaseSingleTask = taskId => {
   });
   t.fromDeserterId = currentUserId; t.assigneeId = null; t.status = 'open_pool';
   t.bountyAmount = amount; t.reopenedUntil = null;
+  t.poolClosesAt = nextLocalMidnight(Math.max(Date.now(), taskDueTimestamp(t)));
   addNotification('all', 'pool', 'Tarea liberada', getPersonName(currentUserId) + ' liberó ' + t.title + '.', t.id);
   modal = null; safeSave(); render(); showToast('Tarea liberada con cargo registrado.');
 };
@@ -500,7 +773,7 @@ function findReleaseRecord(t) {
   };
 }
 
-window.adminReturnReleasedTask = taskId => {
+window.adminReturnReleasedTask = async taskId => {
   if (!isSupervisor(currentUserId)) return;
   const t = appState.tasks.find(x => x.id === taskId);
   if (!t || t.status !== 'open_pool' || t.assigneeId || !t.fromDeserterId) return;
@@ -508,15 +781,17 @@ window.adminReturnReleasedTask = taskId => {
   const debt = appState.obligations.find(o => o.id === record.obligationId && o.debtorId === record.personId);
   if (!debt && record.amount > 0)
     return showToast('No se pudo identificar el cargo original. Revisa la deuda en Ajustes antes de devolver la tarea.', 'warning');
-  if (appState.pendingTransfers.some(x => x.debtorId === record.personId && x.status === 'pending'))
+  if (appState.pendingTransfers.some(x => x.debtorId === record.personId && ['pending','scheduled'].includes(x.status)))
     return showToast('Resuelve primero el pago en revisión de este perfil.', 'warning');
-  const amount = Math.min(wholeAmount(record.amount), debt ? obligationRemaining(debt) : 0);
-  const reason = (prompt('Motivo para devolver la tarea:') || '').trim();
-  if (!reason) return;
-  if (!confirm('¿Devolver "' + t.title + '" a ' + getPersonName(record.personId) +
-    ' con 2 horas? Se condonarán ' + fmtMoney(amount) + ' de la deuda pendiente. Los pagos anteriores se conservan.')) return;
+  const amount = Math.min(wholeAmount(record.amount), debt ? obligationRemaining(debt) + scheduledDebtAmount(debt) : 0);
+  const decision = await askStyledDecision('Devolver tarea', t.title + ' volverá a ' + getPersonName(record.personId) +
+    ' con 2 horas. Se cancelarán ' + fmtMoney(amount) + ' pendientes. Los pagos anteriores se conservan.',
+    {reason:true,label:'Devolver tarea'});
+  if (!decision.confirmed || t.status !== 'open_pool' || t.assigneeId) return;
+  const reason = decision.reason;
   if (debt && amount) {
-    debt.forgiven = (Number(debt.forgiven) || 0) + amount;
+    const cancelled = cancelScheduledDebt(debt, amount);
+    debt.forgiven = (Number(debt.forgiven) || 0) + amount - cancelled;
     addMovement(record.personId, 'forgiveness', amount, 'Devolución de tarea: ' + t.title, currentUserId);
   }
   if (record.kind === 'legacy') {
@@ -572,9 +847,9 @@ function schedulesForDay(schedules, day, weekStart) {
   return result;
 }
 
-window.applyFamilySchedulePreset = () => {
+window.applyFamilySchedulePreset = async () => {
   if (!isSupervisor(currentUserId)) return;
-  if (!confirm('¿Aplicar los turnos familiares y recalcular solo las tareas pendientes? Se conservarán las tareas realizadas y en revisión.')) return;
+  if (!(await askStyledDecision('Aplicar turnos familiares', 'Se recalcularán las tareas pendientes. Las realizadas y en revisión se conservan.')).confirmed) return;
   const schedules = { ...appState.schedules };
   schedules.beto = { m: false, t: true, n: true, note: 'Trabaja por la mañana, descansa fines de semana' };
   schedules.claudia = { m: true, t: false, n: true, note: 'Trabaja por la tarde, descansa fines de semana' };
@@ -656,13 +931,15 @@ function findReactivationTask(id) {
     ).find(t => t.id === id);
 }
 
-window.requestReactivation = () => {
+window.requestReactivation = async () => {
   const t = findReactivationTask(modal?.data?.taskId);
   if (!t || t.assigneeId !== currentUserId || t.status !== 'overdue' || t.fromDeserterId) return;
   if (appState.reactivationRequests.some(r => r.taskId === t.id && r.status === 'pending'))
     return showToast('Ya tienes una solicitud pendiente.', 'info');
-  const reason = (prompt('¿Qué pasó? Escribe el motivo para solicitar dos horas adicionales.') || '').trim();
-  if (!reason) return;
+  const decision = await askStyledDecision('Solicitar reactivación', 'Pide dos horas adicionales para ' + t.title + '.',
+    {reason:true,label:'Enviar solicitud'});
+  if (!decision.confirmed) return;
+  const reason = decision.reason;
   appState.reactivationRequests.unshift({
     id: 'rr-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
     taskId: t.id, personId: currentUserId, title: t.title, reason: reason.slice(0, 240),
@@ -682,14 +959,17 @@ window.respondReactivation = (id, accept) => {
     r.status = 'rejected'; safeSave(); render(); return showToast('La tarea ya cambió de estado.', 'warning');
   }
   if (accept) {
-    if (appState.pendingTransfers.some(x => x.debtorId === r.personId && x.status === 'pending'))
+    if (appState.pendingTransfers.some(x => x.debtorId === r.personId && ['pending','scheduled'].includes(x.status)))
       return showToast('Resuelve primero el pago en revisión de este perfil.', 'warning');
     const linked = appState.obligations.filter(o => o.taskId === r.taskId && o.debtorId === r.personId);
-    const debts = linked.filter(o => obligationRemaining(o) > 0);
-    const amount = debts.reduce((sum, o) => sum + obligationRemaining(o), 0);
+    const debts = linked.filter(o => obligationRemaining(o) > 0 || scheduledDebtAmount(o) > 0);
+    const amount = debts.reduce((sum, o) => sum + obligationRemaining(o) + scheduledDebtAmount(o), 0);
     const task = appState.tasks.find(t => t.id === r.taskId) || { ...source };
     if (!appState.tasks.includes(task)) appState.tasks.push(task);
-    debts.forEach(o => { o.forgiven = (Number(o.forgiven) || 0) + obligationRemaining(o); });
+    debts.forEach(o => {
+      cancelScheduledDebt(o, scheduledDebtAmount(o));
+      o.forgiven = (Number(o.forgiven) || 0) + obligationRemaining(o);
+    });
     if (amount) addMovement(r.personId, 'forgiveness', amount, 'Condonación por reactivación: ' + r.title, currentUserId);
     // Si vuelve a vencer, solo se cobra el importe que quedó condonado.
     task.reactivationCharge = wholeAmount(amount);
@@ -706,13 +986,15 @@ window.respondReactivation = (id, accept) => {
   safeSave(); render(); showToast(accept ? 'Tarea reactivada por dos horas.' : 'Solicitud rechazada.');
 };
 
-window.adminReactivateTask = taskId => {
+window.adminReactivateTask = async taskId => {
   if (!isSupervisor(currentUserId)) return;
   const t = findReactivationTask(taskId);
   if (!t || t.status !== 'overdue' || t.fromDeserterId) return;
-  const reason = (prompt('Motivo para reactivar durante dos horas:') || '').trim();
-  if (!reason) return;
-  if (appState.pendingTransfers.some(x => x.debtorId === t.assigneeId && x.status === 'pending'))
+  const decision = await askStyledDecision('Reactivar tarea', t.title + ' tendrá dos horas adicionales. Se cancelará su cargo pendiente.',
+    {reason:true,label:'Reactivar'});
+  if (!decision.confirmed) return;
+  const reason = decision.reason;
+  if (appState.pendingTransfers.some(x => x.debtorId === t.assigneeId && ['pending','scheduled'].includes(x.status)))
     return showToast('Resuelve primero el pago en revisión de este perfil.', 'warning');
   let request = appState.reactivationRequests.find(r => r.taskId === taskId && r.status === 'pending');
   if (!request) {
