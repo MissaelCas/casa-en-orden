@@ -1,9 +1,9 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "changes": [
-    "Sincronización compartida de tareas, pagos, deudas, perfiles y avisos entre dispositivos.",
-    "Devolución y reactivación de tareas liberadas, con dos horas adicionales y cancelación del cargo pendiente.",
-    "Recuperación de cambios pendientes al reconectar y guardado dividido de fotos e historial.",
-    "Aviso de versión una sola vez por perfil y actualización de la página cuando sea seguro."
+    "Navegación adaptable con barra superior, inferior, lateral o menús desplegables.",
+    "Perfil independiente con balance, pagos, estadísticas y premios.",
+    "Configuración personal de colores, modo oscuro y navegación.",
+    "Asistente fijo en pantalla y acceso compacto a notificaciones y secciones."
   ]
 }
