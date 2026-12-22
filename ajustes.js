@@ -142,7 +142,7 @@ function renderBoardAdjustment(pid) {
   </details>`;
 }
 
-function ensureDailyWildcards() {
+function legacyDailyWildcards() {
   if (isBeforeWeekStart() || !appState?.tasks) return 0;
   const today = getTodayName(), iso = toLocalISODate();
   if (iso >= addDaysISO(appState.weekStartDate,7)) return 0;
@@ -181,7 +181,7 @@ function releaseExpiredTask(t) {
   }
   const owner = t.assigneeId;
   if (!owner) return;
-  const charge = t.reopenedUntil && t.reactivationCharge != null ? wholeAmount(t.reactivationCharge) : getTaskCost(owner);
+  const charge = t.reopenedUntil && t.reactivationCharge != null ? wholeAmount(t.reactivationCharge) : taskFailureCost(t);
   recordBoardSetback(t);
   const res = createDebtWithAutoOffset(owner, 'mama', charge, 'Tarea sin realizar: ' + t.title, t.title, t.id, deadline);
   const record = { id:'rel-auto-' + t.id + '-' + deadline, taskId:t.id, personId:owner,
@@ -325,6 +325,9 @@ function renderProfileEdit(id) {
         <label class="text-xs font-bold">Hora<input type="time" name="time" value="${time}" required class="block w-full border rounded-xl p-2" /></label>
       </div>
       <input name="reason" required placeholder="Motivo del ajuste" class="w-full border rounded-xl p-2 text-sm" />
+      <label class="block text-xs font-bold">Cargo si no se realiza
+        <input name="failureAmount" type="number" min="0" step="1" value="${t.failureAmount ?? ''}" placeholder="Automático" class="block w-full border rounded-lg p-2" />
+      </label>
       <button class="w-full bg-teal-700 text-white rounded-xl p-2 font-bold">Guardar cambios</button>
       <button type="button" onclick="closeModal()" class="w-full bg-slate-100 rounded-xl p-2">Cancelar</button>
     </form></div>`;
@@ -430,6 +433,8 @@ function renderAdminProfiles() {
             <p class="text-xs text-slate-500">${formatShortDate(getTaskDateISO(t.day,t.weekStart))} · ${escapeHtml(t.dueTime || '')} · ${labels[t.status] || t.status}</p>
           </div>${statusBadge(t.status)}</div>
           <div class="flex flex-wrap gap-2 text-xs font-bold">
+            ${t.current && ['pending','overdue','open_pool','failed_pool','review'].includes(t.status) ? `<button onclick="adminCompleteTask('${t.id}','${person.id}')" class="bg-emerald-100 text-emerald-900 rounded-lg px-3 py-2">Marcar completada</button>` : ''}
+            ${t.current && t.isExtra && !t.isWildcard && t.status === 'pending' ? `<button onclick="adminRemoveExtra('${t.id}')" class="bg-rose-50 text-rose-800 rounded-lg px-3 py-2">Eliminar extra</button>` : ''}
             <button onclick="openProfileTask('${t.id}')" class="bg-slate-100 rounded-lg px-3 py-2">Ver detalle</button>
             ${t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="adminReactivateTask('${t.id}')" class="bg-teal-700 text-white rounded-lg px-3 py-2">Reactivar · 2 h</button>` : ''}
             ${t.current && t.status === 'pending' && !t.previousWeekStart && !t.reopenedUntil ? `<button onclick="openProfileEdit('${t.id}')" class="bg-teal-50 text-teal-800 rounded-lg px-3 py-2">Editar</button>` : ''}
@@ -713,21 +718,21 @@ function renderPersonalPayments() {
 }
 
 function releaseCostForTask(t) {
-  return getTaskCost(t.assigneeId);
+  return taskFailureCost(t);
 }
 
 function weeklyReleaseSummary(pid) {
   const tasks = appState.tasks.filter(t => !t.previousWeekStart && !t.fromDeserterId && !t.isWildcard &&
     (t.assigneeId === pid || t.originalOwnerId === pid));
-  const pending = tasks.filter(t => t.assigneeId === pid && t.status === 'pending');
+  const pending = tasks.filter(t => t.assigneeId === pid && t.status === 'pending' && canWorkTaskToday(t) && !isTaskOverdue(t));
   const total = tasks.length || 1;
   const unit = wholeAmount(BASE_POOL / total);
-  return { total, unit, pending, debt: wholeAmount(pending.length * unit) };
+  return { total, unit, pending, debt: pending.reduce((sum,t) => sum + taskFailureCost(t),0) };
 }
 
 window.releaseSingleTask = async taskId => {
   const t = appState.tasks.find(x => x.id === taskId);
-  if (!t || t.isWildcard || t.assigneeId !== currentUserId || t.status !== 'pending' || isTaskOverdue(t) ||
+  if (!t || t.isWildcard || t.assigneeId !== currentUserId || t.status !== 'pending' || !canWorkTaskToday(t) || isTaskOverdue(t) ||
       ['mama', 'amisadai'].includes(currentUserId)) return;
   if (t.fromDeserterId) {
     const decision = await askStyledDecision('Devolver a Libres', t.title + '\nNo se generará otra deuda.', {label:'Devolver'});
@@ -776,7 +781,7 @@ function findReleaseRecord(t) {
 window.adminReturnReleasedTask = async taskId => {
   if (!isSupervisor(currentUserId)) return;
   const t = appState.tasks.find(x => x.id === taskId);
-  if (!t || t.status !== 'open_pool' || t.assigneeId || !t.fromDeserterId) return;
+  if (!t || t.previousWeekStart || t.status !== 'open_pool' || t.assigneeId || !t.fromDeserterId) return;
   const record = findReleaseRecord(t);
   const debt = appState.obligations.find(o => o.id === record.obligationId && o.debtorId === record.personId);
   if (!debt && record.amount > 0)
@@ -933,7 +938,7 @@ function findReactivationTask(id) {
 
 window.requestReactivation = async () => {
   const t = findReactivationTask(modal?.data?.taskId);
-  if (!t || t.assigneeId !== currentUserId || t.status !== 'overdue' || t.fromDeserterId) return;
+  if (!t || t.previousWeekStart || t.assigneeId !== currentUserId || t.status !== 'overdue' || t.fromDeserterId) return;
   if (appState.reactivationRequests.some(r => r.taskId === t.id && r.status === 'pending'))
     return showToast('Ya tienes una solicitud pendiente.', 'info');
   const decision = await askStyledDecision('Solicitar reactivación', 'Pide dos horas adicionales para ' + t.title + '.',
@@ -955,7 +960,7 @@ window.respondReactivation = (id, accept) => {
   const r = appState.reactivationRequests.find(x => x.id === id && x.status === 'pending');
   if (!r) return;
   const source = findReactivationTask(r.taskId);
-  if (!source || source.status !== 'overdue' || source.assigneeId !== r.personId) {
+  if (!source || source.previousWeekStart || source.status !== 'overdue' || source.assigneeId !== r.personId) {
     r.status = 'rejected'; safeSave(); render(); return showToast('La tarea ya cambió de estado.', 'warning');
   }
   if (accept) {
@@ -989,7 +994,7 @@ window.respondReactivation = (id, accept) => {
 window.adminReactivateTask = async taskId => {
   if (!isSupervisor(currentUserId)) return;
   const t = findReactivationTask(taskId);
-  if (!t || t.status !== 'overdue' || t.fromDeserterId) return;
+  if (!t || t.previousWeekStart || t.status !== 'overdue' || t.fromDeserterId) return;
   const decision = await askStyledDecision('Reactivar tarea', t.title + ' tendrá dos horas adicionales. Se cancelará su cargo pendiente.',
     {reason:true,label:'Reactivar'});
   if (!decision.confirmed) return;
@@ -1048,6 +1053,9 @@ window.adminEditTask = e => {
   t.day = DAYS[offset]; t.dueTime = (h % 12 || 12) + ':' + String(m).padStart(2, '0') + (h >= 12 ? ' PM' : ' AM');
   t.slot = h < 12 ? 'Mañana' : h < 19 ? 'Tarde' : 'Noche';
   t.assigneeId = owner; t.manualAdjustment = true;
+  const charge = String(f.get('failureAmount') ?? '').trim();
+  if (charge === '') delete t.failureAmount;
+  else if (Number.isSafeInteger(Number(charge)) && Number(charge) >= 0) t.failureAmount = Number(charge);
   logAdminAdjustment('task_edited', { taskId: t.id, personId: owner, title: t.title }, reason);
   addNotification(owner, 'schedule', 'Tarea ajustada', t.title + ' · ' + date + ' ' + time + ' · ' + reason, t.id);
   modal = null; safeSave(); render(); showToast('Tarea actualizada.');
