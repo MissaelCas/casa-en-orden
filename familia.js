@@ -112,67 +112,11 @@ function taskFailureCost(t) {
   return getTaskCost(t.assigneeId);
 }
 
-function ensureDailyWildcards() {
-  if (!appState?.tasks || isBeforeWeekStart()) return 0;
-  const date = toLocalISODate();
-  if (date >= addDaysISO(appState.weekStartDate,7)) return 0;
-  let count = 0;
-  for (const t of appState.tasks) {
-    if (t.isWildcard && !t.wildcardType && t.status === 'pending') {
-      t.status = 'excused'; t.excusedReason = 'Sustituido por los nuevos retos';
-      count++;
-    }
-  }
-  for (const id of CORE_SIX) {
-    const key = 'reto-' + date + '-' + id;
-    if (appState.tasks.some(t => t.id === key)) continue;
-    appState.tasks.push({
-      id:key, day:getTodayName(), slot:'Semanal', dueTime:'11:59 PM',
-      title:'Reto de organización completa',
-      description:'Reto opcional. Organiza una zona común amplia y documenta el resultado. Al aprobarse ganas un comodín Día libre.',
-      photoReq:'Foto del resultado completo.',
-      checklist:['Elegí una zona común con permiso','Separé los objetos por categoría',
-        'Limpié las superficies accesibles','Organicé los objetos por uso',
-        'Dejé despejadas las zonas de paso','Revisé que todo estuviera en su lugar',
-        'Verifiqué el resultado con otra persona','Tomé una foto clara del resultado'],
-      assigneeId:id, originalOwnerId:id, status:'pending', isExtra:true, isWildcard:true,
-      wildcardType:'free_day', wildcardDate:date, photo:null
-    });
-    count++;
-  }
-  return count;
-}
-
-function awardWildcard(t) {
-  if (t.wildcardType !== 'free_day') return;
-  if (!appState.wildcardTokens) appState.wildcardTokens = [];
-  const id = 'token-' + t.id;
-  if (appState.wildcardTokens.some(x => x.id === id)) return;
-  appState.wildcardTokens.push({id, personId:t.assigneeId, type:'free_day', status:'available'});
-  addNotification(t.assigneeId,'extra','Comodín conseguido','Ganaste un Día libre. Puedes usar uno por día.');
-}
-
-function myWildcardCount(pid) {
-  return (appState.wildcardTokens || []).filter(x => x.personId === pid && x.status === 'available').length;
-}
-
-function renderMyWildcards() {
-  if (!currentUserId || !CORE_SIX.includes(currentUserId)) return '';
-  const count = myWildcardCount(currentUserId), date = toLocalISODate();
-  const used = (appState.wildcardTokens || []).some(x => x.personId === currentUserId && x.usedDate === date);
-  return `<section class="rounded-3xl border border-violet-200 bg-violet-50 p-4 space-y-2 animate-pop">
-    <div class="flex items-center justify-between gap-2"><h3 class="font-extrabold text-violet-950">🎟️ Comodines</h3>
-      <span class="rounded-full bg-white px-3 py-1 text-sm font-bold text-violet-800">${count} disponibles</span></div>
-    <p class="text-xs text-violet-900">Día libre cubre tus tareas pendientes de hoy. Se redistribuyen sin deuda para ti. Gana uno completando el reto de organización y enviando la foto.</p>
-    <button onclick="useFreeDay()" ${!count || used ? 'disabled' : ''} class="w-full rounded-xl bg-violet-700 disabled:bg-slate-300 text-white p-2.5 text-sm font-bold">${used ? 'Ya usaste un comodín hoy' : 'Usar Día libre'}</button>
-  </section>`;
-}
-
 function freeDayPlan(pid) {
   const date = toLocalISODate(), now = Date.now();
   if (now + 7200000 > Date.parse(nextLocalMidnight())) return {error:'Ya no quedan dos horas antes de medianoche.'};
   const tasks = appState.tasks.filter(t => t.assigneeId === pid && t.status === 'pending' &&
-    !t.isWildcard && !t.fromDeserterId && canWorkTaskToday(t) && !isTaskOverdue(t));
+    !t.isWildcard && !t.extraDate && !t.fromDeserterId && canWorkTaskToday(t) && !isTaskOverdue(t));
   if (!tasks.length) return {error:'No tienes tareas pendientes de hoy para cubrir.'};
   const recipients = CORE_SIX.filter(id => id !== pid &&
     !(appState.wildcardTokens || []).some(x => x.personId === id && x.usedDate === date));
@@ -267,8 +211,7 @@ window.adminCompleteTask = async (id,pid) => {
   t.fromDeserterId = null; t.reopenedUntil = null;
   for (const r of appState.releaseRecords.filter(r => r.taskId === id && r.personId === pid && r.status === 'released')) r.status = 'completed';
   recordBoardMove(t);
-  if (t.isWildcard) awardWildcard(t);
-  if (t.adminValue > 0 && !t.isWildcard) awardExtraAllocation(t);
+  awardFreeExtraCredit(t); awardExtraPayment(t);
   logAdminAdjustment('task_completed',{taskId:id,personId:pid,title:t.title},decision.reason);
   addNotification(pid,'photo','Tarea completada por supervisión',t.title + ' quedó completada. Se canceló su cargo pendiente.',id);
   safeSave(); render(); showToast('Tarea completada y cargo pendiente cancelado.');
@@ -276,24 +219,14 @@ window.adminCompleteTask = async (id,pid) => {
 
 window.adminRemoveExtra = async id => {
   if (!isSupervisor(currentUserId)) return;
-  const t = appState.tasks.find(x => x.id === id && x.isExtra && !x.isWildcard && x.status === 'pending');
+  const t = appState.tasks.find(x => x.id === id && x.isExtra && !x.isWildcard && ['pending','available_extra'].includes(x.status));
   if (!t) return;
   if (!(await askStyledDecision('Eliminar extra',t.title + ' se archivará sin cargo. Los registros anteriores se conservan.',{label:'Eliminar extra'})).confirmed) return;
   t.status = 'excused'; t.excusedReason = 'Extra eliminada por supervisión';
   logAdminAdjustment('extra_removed',{taskId:id,personId:t.assigneeId,title:t.title},t.excusedReason);
-  addNotification(t.assigneeId,'schedule','Extra eliminada',t.title + ' fue retirada.',id);
+  addNotification(t.assigneeId || 'all','schedule','Extra eliminada',t.title + ' fue retirada.',id);
   safeSave(); render(); showToast('Extra retirada.');
 };
-
-function awardExtraAllocation(t) {
-  if (t.allocationAwarded) return;
-  t.allocationAwarded = true;
-  const total = wholeAmount(t.adminValue), worker = Math.round(total * 0.15), mama = total - worker;
-  const key = 'extra-allocation-' + t.id;
-  if (worker && t.assigneeId !== 'mama') queueDailyReward(t.assigneeId,worker,'Parte de extra: ' + t.title,'mama',key + '-worker');
-  if (mama || t.assigneeId === 'mama') queueDailyReward('mama',t.assigneeId === 'mama' ? total : mama,'Parte de extra: ' + t.title,t.assigneeId,key + '-mama');
-}
-
 
 function renderAdminFund() {
   const obligations = appState.obligations.filter(o => o.beneficiaryId === 'mama');
@@ -332,7 +265,7 @@ function renderFamilyAdminTools() {
     </div>
     <details class="bg-white rounded-2xl border p-4">
       <summary class="cursor-pointer font-bold">Extras pendientes</summary>
-      ${appState.tasks.filter(t => t.isExtra && !t.isWildcard && t.status === 'pending' && !t.previousWeekStart).map(t =>
+      ${appState.tasks.filter(t => t.isExtra && !t.isWildcard && ['pending','available_extra'].includes(t.status) && !t.previousWeekStart).map(t =>
         `<div class="flex justify-between items-center border-t py-2 text-sm"><span>${escapeHtml(t.title)} · ${escapeHtml(getPersonName(t.assigneeId))}</span>
         <button onclick="adminRemoveExtra('${t.id}')" class="text-rose-700 font-bold">Eliminar</button></div>`).join('') || '<p class="text-xs mt-2">Sin extras pendientes.</p>'}
     </details>
@@ -348,6 +281,9 @@ window.resetFamilyWeek = async () => {
   const today = toLocalISODate();
   const protectedTasks = [], available = new Map();
   for (const t of appState.tasks) {
+    if (t.status === 'available_extra' && !t.previousWeekStart) {
+      t.status = 'excused'; t.excusedReason = 'Reinicio de extras libres'; protectedTasks.push(t); continue;
+    }
     if (t.previousWeekStart || t.status !== 'pending' || t.reopenedUntil || t.redistributedUntil ||
         getTaskDateISO(t.day) < today) { protectedTasks.push(t); continue; }
     if (t.isWildcard) { protectedTasks.push(t); continue; }
