@@ -64,7 +64,9 @@ function balanceWeeklyAssignments(tasks, schedules, start) {
       countAvailableSlots(availability,id) > 0 && (!fixedTime || isAvailable(availability,id,t.slot)));
     if (!candidates.length) { add(t); continue; }
     const rotation = Math.floor(Date.parse(start + 'T12:00:00Z') / 604800000) + DAYS.indexOf(t.day);
-    const score = id => (daily[t.day][id] ? 0 : -45) + daily[t.day][id]*4 + weekly[id]/3 +
+    const previousDay = DAYS[DAYS.indexOf(t.day)-1];
+    const repeatedYesterday = id => previousDay && assigned.has(previousDay + '|' + t.title + '|' + id) ? 18 : 0;
+    const score = id => (daily[t.day][id] ? 0 : -45) + daily[t.day][id]*4 + weekly[id]/3 + repeatedYesterday(id) +
       (assigned.has(t.day + '|' + t.title + '|' + id) ? 30 : 0) +
       ((pool.indexOf(id) - rotation % pool.length + pool.length) % pool.length)/10;
     candidates.sort((a,b) => score(a)-score(b));
