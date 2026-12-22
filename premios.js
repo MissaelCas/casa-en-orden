@@ -85,7 +85,7 @@ function renderMyWildcards() {
   return `<section class="rounded-3xl border border-violet-200 bg-violet-50 p-4 space-y-3 animate-pop">
     <div class="flex justify-between gap-2"><h3 class="font-extrabold text-violet-950">🎟️ Premios familiares</h3>
       <span class="bg-white rounded-full px-3 py-1 text-xs font-bold">${credits} créditos</span></div>
-    <p class="text-xs text-violet-900">Cada extra libre completada y aprobada da un crédito. Las extras asignadas no dan créditos. Puedes usar un premio al día.</p>
+    <p class="text-xs text-violet-900">Cada extra libre completada y aprobada da un crédito. Las extras asignadas no dan créditos. Puedes solicitar un premio al día. Supervisión confirma los cambios.</p>
     <details><summary class="cursor-pointer font-bold text-sm text-violet-900">Ver los 5 premios</summary>
       <div class="space-y-2 mt-2">${FAMILY_REWARDS.map(r => {
         const count = (appState.wildcardTokens || []).filter(x => x.personId === currentUserId && x.type === r.id && x.status === 'available').length;
@@ -94,7 +94,7 @@ function renderMyWildcards() {
           <p class="text-xs text-slate-600">${r.desc}</p>
           <div class="flex gap-2">
             <button onclick="redeemFamilyReward('${r.id}')" ${credits < r.cost ? 'disabled' : ''} class="flex-1 rounded-lg bg-violet-100 disabled:bg-slate-100 disabled:text-slate-400 text-xs font-bold p-2">Canjear</button>
-            <button onclick="openFamilyReward('${r.id}')" ${!count || used ? 'disabled' : ''} class="flex-1 rounded-lg bg-violet-700 disabled:bg-slate-300 text-white text-xs font-bold p-2">Usar</button>
+            <button onclick="openFamilyReward('${r.id}')" ${!count || used ? 'disabled' : ''} class="flex-1 rounded-lg bg-violet-700 disabled:bg-slate-300 text-white text-xs font-bold p-2">Solicitar uso</button>
           </div></div>`;
       }).join('')}</div>
     </details>
