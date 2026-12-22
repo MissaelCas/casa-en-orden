@@ -1,4 +1,229 @@
 // Solicitudes y ajustes manuales del calendario familiar.
+function normalizePersonalPayments(st) {
+  const additions = [];
+  for (const payment of st.pendingTransfers) {
+    if (payment.status !== 'pending' || payment.beneficiaryId) continue;
+    const byRecipient = {};
+    for (const o of st.obligations || []) {
+      if (o.debtorId !== payment.debtorId || !o.beneficiaryId || o.beneficiaryId === payment.debtorId) continue;
+      byRecipient[o.beneficiaryId] = (byRecipient[o.beneficiaryId] || 0) + obligationRemaining(o);
+    }
+    let left = wholeAmount(payment.amount);
+    const parts = [];
+    for (const [beneficiaryId, outstanding] of Object.entries(byRecipient)) {
+      const amount = Math.min(left, wholeAmount(outstanding));
+      if (amount > 0) parts.push({ beneficiaryId, amount });
+      left -= amount;
+    }
+    payment.status = parts.length ? 'split' : 'unmatched';
+    parts.forEach((part, i) => additions.push({ ...payment, ...part,
+      id: payment.id + '-recipient-' + i, parentId: payment.id, status: 'pending', legacy: true }));
+  }
+  st.pendingTransfers.unshift(...additions);
+}
+
+function personalPaymentRecipients(pid) {
+  return Object.entries(getDebtBreakdownByBeneficiary(pid))
+    .filter(([id, amount]) => id !== pid && amount > 0)
+    .map(([id, amount]) => ({ id, amount }));
+}
+
+window.openMyPayments = () => {
+  setTab('mi-hoy');
+  document.getElementById('personal-payments')?.scrollIntoView({ behavior: 'smooth' });
+};
+
+function paymentBankFor(id) {
+  return appState.bankAccounts[id] || (id === 'mama' ? appState.depositAccount : null);
+}
+
+function renderPaymentDestination(id) {
+  const bank = paymentBankFor(id);
+  return bank ? `<div class="space-y-1 text-xs">
+    ${copyRow('Banco', escapeHtml(bank.bank || ''))}
+    ${copyRow('CLABE / Tarjeta', escapeHtml(bank.clabe || ''))}
+    ${copyRow('Titular', escapeHtml(bank.holder || ''))}</div>` :
+    '<p class="text-xs text-amber-800">Esta persona aún no guardó su cuenta. Acuerden el pago directamente o elijan efectivo.</p>';
+}
+
+window.updatePersonalPayment = () => {
+  const id = document.getElementById('payment-recipient')?.value;
+  const amount = personalPaymentRecipients(currentUserId).find(x => x.id === id)?.amount || 0;
+  const input = document.getElementById('payment-amount');
+  if (input) { input.max = amount; input.value = amount; }
+  const destination = document.getElementById('payment-destination');
+  if (destination) destination.innerHTML = renderPaymentDestination(id);
+  updatePaymentMethod();
+};
+
+window.updatePaymentMethod = () => {
+  const method = document.getElementById('payment-method')?.value;
+  document.getElementById('payment-transfer-info')?.classList.toggle('hidden', method !== 'transfer');
+};
+
+function renderPersonalPaymentModal() {
+  const recipients = personalPaymentRecipients(currentUserId);
+  const first = recipients[0];
+  return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="closeModal()">
+    <form onsubmit="submitPersonalPayment(event)" onclick="event.stopPropagation()" class="bg-white rounded-3xl p-6 w-full max-w-md space-y-3 max-h-[90vh] overflow-y-auto">
+      <h3 class="text-lg font-extrabold">Registrar un pago</h3>
+      <p class="text-xs text-slate-600">Elige a quién pagaste y cuánto. Puedes abonar una parte. La deuda bajará cuando esa persona confirme lo recibido.</p>
+      ${first ? `
+        <label class="block text-xs font-bold">Pagué a
+          <select id="payment-recipient" name="recipient" onchange="updatePersonalPayment()" class="block w-full border rounded-xl p-2">
+            ${recipients.map(r => `<option value="${r.id}">${escapeHtml(getPersonName(r.id))} · Debes ${fmtMoney(r.amount)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="block text-xs font-bold">Importe pagado
+          <input id="payment-amount" name="amount" type="number" min="1" max="${first.amount}" value="${first.amount}" required class="block w-full border rounded-xl p-2" />
+        </label>
+        <label class="block text-xs font-bold">Método
+          <select id="payment-method" name="method" onchange="updatePaymentMethod()" class="block w-full border rounded-xl p-2">
+            <option value="transfer">Transferencia</option><option value="cash">Efectivo</option>
+          </select>
+        </label>
+        <div id="payment-transfer-info" class="space-y-2 bg-slate-50 rounded-xl p-3">
+          <div id="payment-destination">${renderPaymentDestination(first.id)}</div>
+          <label class="block text-xs font-bold">Comprobante de transferencia
+            <input type="file" accept="image/*" onchange="onReceiptPicked(event, 'btn-personal-payment')" class="block w-full mt-1" />
+          </label>
+          <img id="receipt-preview" class="hidden w-full max-h-40 object-contain" />
+          <span id="receipt-placeholder" class="text-xs text-slate-500">Adjunta una imagen del comprobante.</span>
+        </div>
+        <button id="btn-personal-payment" class="w-full bg-teal-700 text-white rounded-xl p-3 font-bold">Enviar para confirmar</button>
+      ` : '<p class="text-sm">No tienes deudas pendientes con otras personas.</p>'}
+      <button type="button" onclick="closeModal()" class="w-full bg-slate-100 rounded-xl p-2">Cerrar</button>
+    </form></div>`;
+}
+
+window.submitPersonalPayment = e => {
+  e.preventDefault();
+  const f = new FormData(e.target), payer = currentUserId;
+  const recipient = String(f.get('recipient') || ''), method = String(f.get('method') || '');
+  const amount = Number(f.get('amount'));
+  const debt = personalPaymentRecipients(payer).find(r => r.id === recipient)?.amount || 0;
+  if (!recipient || recipient === payer || !Number.isSafeInteger(amount) || amount < 1 || amount > debt ||
+      !['cash','transfer'].includes(method)) return showToast('Revisa el destinatario y el importe pendiente.', 'warning');
+  if (appState.pendingTransfers.some(p => p.status === 'pending' && p.debtorId === payer && p.beneficiaryId === recipient))
+    return showToast('Ya tienes un pago pendiente de confirmar con esta persona.', 'warning');
+  if (method === 'transfer' && !tempPhoto) return showToast('Adjunta el comprobante de transferencia.', 'warning');
+  appState.pendingTransfers.unshift({
+    id: 'pay-' + Date.now() + '-' + Math.random().toString(36).slice(2,7), debtorId: payer,
+    beneficiaryId: recipient, amount, method, proof: method === 'transfer' ? tempPhoto : null,
+    status: 'pending', createdAt: nowStamp()
+  });
+  addNotification(recipient, 'payment', 'Pago por confirmar', getPersonName(payer) + ' indicó un pago de ' + fmtMoney(amount) + '. Confirma cuánto recibiste.');
+  tempPhoto = null; modal = null; safeSave(); render(); showToast('Pago enviado a la persona que lo recibe.');
+};
+
+function applyPersonalPayment(payer, recipient, amount, method, proof) {
+  if (payer === recipient || !Number.isSafeInteger(amount) || amount <= 0) return 0;
+  const debts = getUnpaidObligations(payer).filter(o => o.beneficiaryId === recipient)
+    .sort((a,b) => (Date.parse(a.createdAtISO) || 0) - (Date.parse(b.createdAtISO) || 0));
+  let left = amount;
+  for (const debt of debts) {
+    const share = Math.min(left, obligationRemaining(debt));
+    debt.paid = (Number(debt.paid) || 0) + share;
+    left -= share;
+    if (!left) break;
+  }
+  const applied = amount - left;
+  if (applied) {
+    // El efectivo o la transferencia ya llegó al destinatario fuera del balance de tareas.
+    addMovement(recipient, 'payment_received', applied, 'Pago recibido de ' + getPersonName(payer) + ' · fuera del balance', payer, proof);
+    addMovement(payer, method === 'transfer' ? 'transfer_pay' : 'cash_pay', -applied,
+      'Pago confirmado por ' + getPersonName(recipient), recipient, proof);
+  }
+  return applied;
+}
+
+window.openPersonalConfirmation = id => {
+  const p = appState.pendingTransfers.find(x => x.id === id && x.status === 'pending');
+  if (!p || p.beneficiaryId !== currentUserId || p.debtorId === currentUserId) return;
+  modal = { type: 'personal-confirm', data: { id } }; render();
+};
+
+function renderPersonalConfirmation(id) {
+  const p = appState.pendingTransfers.find(x => x.id === id && x.status === 'pending');
+  if (!p || p.beneficiaryId !== currentUserId || p.debtorId === currentUserId) return '';
+  const due = getDebtBreakdownByBeneficiary(p.debtorId)[currentUserId] || 0;
+  return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="closeModal()">
+    <form onsubmit="confirmPersonalPayment(event, '${p.id}')" onclick="event.stopPropagation()" class="bg-white rounded-3xl p-6 w-full max-w-md space-y-3">
+      <h3 class="text-lg font-extrabold">Confirmar pago recibido</h3>
+      <p class="text-sm">${escapeHtml(getPersonName(p.debtorId))} indicó que pagó <strong>${fmtMoney(p.amount)}</strong>. Te debe ${fmtMoney(due)}.</p>
+      ${p.proof ? `<img src="${p.proof}" class="w-full max-h-48 object-contain rounded-xl" />` : ''}
+      <div class="space-y-2">
+        <p class="text-xs font-bold">¿Cuánto recibiste?</p>
+        <div class="flex flex-wrap gap-2 text-xs">
+          ${due >= p.amount ? `<button type="button" onclick="setReceiptAmount(${p.amount})" class="bg-emerald-50 border rounded-lg px-3 py-2 font-bold">Todo · ${fmtMoney(p.amount)}</button>` : ''}
+          <button type="button" onclick="editReceiptAmount()" class="bg-amber-50 border rounded-lg px-3 py-2 font-bold">Otra cantidad</button>
+        </div>
+        <label class="block text-xs font-bold">Importe recibido
+          <input id="received-amount" name="received" type="number" min="0" max="${Math.min(p.amount, due)}" value="${Math.min(p.amount, due)}" required class="block w-full border rounded-xl p-2" />
+        </label>
+      </div>
+      <p class="text-xs text-slate-600">Si recibiste menos, escribe el importe real. Si no recibiste nada, escribe 0 o rechaza. Solo se descontará de la deuda lo confirmado.</p>
+      <button class="w-full bg-emerald-700 text-white rounded-xl p-3 font-bold">Confirmar importe recibido</button>
+      <button type="button" onclick="rejectPersonalPayment('${p.id}')" class="w-full bg-rose-50 text-rose-800 rounded-xl p-2 font-bold">No recibí el pago</button>
+      <button type="button" onclick="closeModal()" class="w-full bg-slate-100 rounded-xl p-2">Cancelar</button>
+    </form></div>`;
+}
+
+window.setReceiptAmount = amount => {
+  const input = document.getElementById('received-amount');
+  if (input) input.value = amount;
+};
+
+window.editReceiptAmount = () => {
+  const input = document.getElementById('received-amount');
+  if (input) { input.focus(); input.select(); }
+};
+
+window.confirmPersonalPayment = (e, id) => {
+  e.preventDefault();
+  const p = appState.pendingTransfers.find(x => x.id === id && x.status === 'pending');
+  if (!p || p.beneficiaryId !== currentUserId || p.debtorId === currentUserId) return;
+  const received = Number(new FormData(e.target).get('received'));
+  const due = getDebtBreakdownByBeneficiary(p.debtorId)[currentUserId] || 0;
+  if (!Number.isSafeInteger(received) || received < 0 || received > Math.min(p.amount, due))
+    return showToast('Revisa el importe recibido y la deuda actual.', 'warning');
+  const applied = applyPersonalPayment(p.debtorId, currentUserId, received, p.method || 'transfer', p.proof);
+  p.receivedAmount = applied; p.status = applied === 0 ? 'rejected' : applied < p.amount ? 'partial' : 'approved';
+  p.resolvedAt = nowStamp();
+  addNotification(p.debtorId, 'payment', 'Pago revisado', getPersonName(currentUserId) + ' confirmó ' + fmtMoney(applied) + ' de tu pago.');
+  modal = null; safeSave(); render(); showToast('Se aplicaron ' + fmtMoney(applied) + ' a la deuda.');
+};
+
+window.rejectPersonalPayment = id => {
+  const p = appState.pendingTransfers.find(x => x.id === id && x.status === 'pending');
+  if (!p || p.beneficiaryId !== currentUserId || p.debtorId === currentUserId) return;
+  if (!confirm('¿Rechazar el pago? La deuda quedará igual.')) return;
+  p.status = 'rejected'; p.receivedAmount = 0; p.resolvedAt = nowStamp();
+  addNotification(p.debtorId, 'payment', 'Pago rechazado', getPersonName(currentUserId) + ' indicó que no recibió el pago.');
+  modal = null; safeSave(); render(); showToast('Pago rechazado. La deuda no cambió.');
+};
+
+function renderPersonalPayments() {
+  const incoming = appState.pendingTransfers.filter(p => p.beneficiaryId === currentUserId && p.debtorId !== currentUserId && p.status === 'pending');
+  const history = appState.pendingTransfers.filter(p => (p.debtorId === currentUserId || p.beneficiaryId === currentUserId) &&
+    ['pending','approved','partial','rejected'].includes(p.status));
+  const recipients = personalPaymentRecipients(currentUserId);
+  const labels = { pending:'Por confirmar', approved:'Confirmado', partial:'Confirmado parcialmente', rejected:'Rechazado' };
+  return `<section id="personal-payments" class="bg-white rounded-3xl border border-slate-200 p-4 space-y-3">
+    <h3 class="font-extrabold text-slate-900">Mis pagos y deudas</h3>
+    ${recipients.length ? recipients.map(r => `<p class="text-sm">Debo a ${escapeHtml(getPersonName(r.id))} · <strong>${fmtMoney(r.amount)}</strong></p>`).join('') : '<p class="text-xs text-slate-600">No debes dinero a otras personas.</p>'}
+    ${recipients.length ? '<button onclick="openDebtTransferModal()" class="bg-teal-700 text-white rounded-xl px-4 py-2 text-sm font-bold">Registrar un abono</button>' : ''}
+    <h4 class="font-bold text-sm">Pagos que debo confirmar (${incoming.length})</h4>
+    ${incoming.map(p => `<div class="bg-amber-50 rounded-xl p-3 text-sm space-y-2">
+      <p>${escapeHtml(getPersonName(p.debtorId))} indicó un pago de ${fmtMoney(p.amount)}.</p>
+      ${p.legacy ? '<p class="text-xs">Pago anterior distribuido por destinatario. Confirma solo lo que recibiste.</p>' : ''}
+      <button onclick="openPersonalConfirmation('${p.id}')" class="bg-amber-700 text-white rounded-lg px-3 py-2 text-xs font-bold">Revisar pago</button>
+    </div>`).join('') || '<p class="text-xs text-slate-500">No tienes pagos por confirmar.</p>'}
+    ${history.length ? `<details><summary class="text-sm font-bold cursor-pointer">Historial de pagos</summary>
+      ${history.slice(0,30).map(p => `<p class="text-xs border-t py-2">${escapeHtml(getPersonName(p.debtorId))} → ${escapeHtml(getPersonName(p.beneficiaryId))} · ${fmtMoney(p.amount)} · ${labels[p.status]}${p.receivedAmount != null ? ' · Recibido ' + fmtMoney(p.receivedAmount) : ''}</p>`).join('')}</details>` : ''}
+  </section>`;
+}
+
 function releaseCostForTask(t) {
   return getTaskCost(t.assigneeId);
 }
