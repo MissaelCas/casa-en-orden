@@ -99,9 +99,6 @@
   <div id="toast-container" class="fixed bottom-4 right-4 left-4 sm:left-auto z-50 flex flex-col gap-2 pointer-events-none"></div>
 
   <script>
-    // =========================================================================
-    // 1. SHA-256 PURO EN JAVASCRIPT (síncrono, funciona en iframe / http / file://)
-    // =========================================================================
     function sha256(ascii) {
       function rightRotate(value, amount) {
         return (value >>> amount) | (value << (32 - amount));
