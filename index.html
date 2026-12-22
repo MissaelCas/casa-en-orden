@@ -100,6 +100,7 @@
 
   <script src="ajustes.js"></script>
   <script src="familia.js"></script>
+  <script src="premios.js"></script>
   <script>
     function sha256(ascii) {
       function rightRotate(value, amount) {
@@ -486,6 +487,7 @@
     function taskDueTimestamp(t) {
       if (t.redistributedUntil) return Date.parse(t.redistributedUntil);
       if (t.reopenedUntil) return Date.parse(t.reopenedUntil);
+      if (t.extraDate) return Date.parse(t.extraDate + 'T23:59:59.999');
       if (t.isWildcard && t.wildcardDate) return Date.parse(nextLocalMidnight(new Date(t.wildcardDate+"T12:00:00").getTime()));
       const [y,m,d] = getTaskDateISO(t.day,t.previousWeekStart).split("-").map(Number);
       return new Date(y,m-1,d,0,parseTimeToMinutes(t.dueTime)).getTime()+GRACE_PERIOD_MINUTES*60000;
@@ -1264,6 +1266,9 @@
       let changed=0;
       changed += ensureDailyWildcards();
       for (const t of appState.tasks) {
+        if (t.status === 'available_extra' && t.extraDate && Date.now() > taskDueTimestamp(t)) {
+          t.status = 'excused'; t.excusedReason = 'Extra libre sin tomar'; changed++; continue;
+        }
         if (t.status === 'swap_pending' && Date.now() > taskDueTimestamp(t)) {
           t.status = 'pending';
           for (const swap of appState.swaps.filter(s => s.fromTaskId === t.id && s.status === 'pending')) swap.status = 'expired';
@@ -1275,7 +1280,7 @@
           continue;
         }
         if (!isTaskOverdue(t)) continue;
-        if (!t.isWildcard && ["mama","amisadai"].includes(t.assigneeId)) continue;
+        if (!t.extraDate && !t.isWildcard && ["mama","amisadai"].includes(t.assigneeId)) continue;
         releaseExpiredTask(t); changed++;
         if (t.status==="open_pool" && Date.now()>=Date.parse(t.poolClosesAt)) closeUnclaimedTask(t);
       }
@@ -1478,6 +1483,7 @@
         overdue:      'bg-rose-100 text-rose-800|Vencida / No realizada',
         failed_pool:  'bg-orange-100 text-orange-800|Pasó a Mamá',
         open_pool:    'bg-amber-100 text-amber-800|Libre',
+        available_extra: 'bg-violet-100 text-violet-800|Extra libre',
         swap_pending: 'bg-purple-100 text-purple-800|Cambio pend.',
         excused:      'bg-slate-100 text-slate-600|Anulada sin cargo',
         pending:      'bg-slate-100 text-slate-600|Pendiente'
@@ -1956,7 +1962,7 @@
       const reason = document.getElementById('swap-reason').value.trim() || 'No alcanzo en ese horario';
       const ft = appState.tasks.find(t => t.id === fromTaskId);
       const tt = toTaskId && appState.tasks.find(t => t.id === toTaskId);
-      if (!ft || ft.assigneeId !== currentUserId || !canWorkTaskToday(ft) || isTaskOverdue(ft) || !toUserId || (toTaskId && (!tt || tt.assigneeId !== toUserId || !canWorkTaskToday(tt) || isTaskOverdue(tt) || tt.day !== ft.day))) return showToast('Solo se pueden cambiar tareas de hoy.', 'warning');
+      if (!ft || ft.extraDate || ft.assigneeId !== currentUserId || !canWorkTaskToday(ft) || isTaskOverdue(ft) || !toUserId || (toTaskId && (!tt || tt.extraDate || tt.assigneeId !== toUserId || !canWorkTaskToday(tt) || isTaskOverdue(tt) || tt.day !== ft.day))) return showToast('Solo se pueden cambiar tareas normales de hoy.', 'warning');
       appState.swaps.unshift({
         id: 'sw-' + Date.now(),
         fromUserId: currentUserId,
@@ -2009,6 +2015,7 @@
       if (!isSupervisor(currentUserId)) return;
       const t=appState.tasks.find(x=>x.id===taskId);
       if (!t || t.status!=="pending" || ["mama","amisadai"].includes(t.assigneeId)) return;
+      if (t.extraDate && Date.now() < taskDueTimestamp(t)) return showToast('La extra tiene plazo hasta el final del día.','info');
       const amount=t.isWildcard?0:t.fromDeserterId?0:taskFailureCost(t);
       const decision=await askStyledDecision("Marcar como no realizada",t.title+" · "+getPersonName(t.assigneeId)+" · Cargo programado para Mamá: "+fmtMoney(amount)+".",{label:"Marcar no realizada"});
       if (!decision.confirmed || t.status!=="pending") return;
@@ -2027,8 +2034,8 @@
       if (!t || t.status !== 'review') return;
       t.status = 'completed';
       recordBoardMove(t);
-      if (t.isWildcard) awardWildcard(t);
-      if (t.adminValue > 0 && !t.fromDeserterId && !t.isWildcard) awardExtraAllocation(t);
+      awardFreeExtraCredit(t);
+      awardExtraPayment(t);
       if (t.fromDeserterId && Number(t.bountyAmount)>0) {
         queueDailyReward(t.assigneeId,t.bountyAmount,"Rescate aprobado: "+t.title,t.fromDeserterId,"rescue-"+(t.previousWeekStart||appState.weekStartDate)+"-"+t.id);
         showToast("Foto aprobada. El premio se sumará al cierre de medianoche.");
@@ -2209,9 +2216,10 @@
     window.adminAddExtra = (e) => {
       e.preventDefault();
       const title = document.getElementById('extra-title').value.trim();
-      const assigneeId = document.getElementById('extra-assignee').value;
+      const freeExtra = document.getElementById('extra-mode').value === 'free';
+      const assigneeId = freeExtra ? null : document.getElementById('extra-assignee').value;
       const day = document.getElementById('extra-day').value;
-      const desc = document.getElementById('extra-desc').value.trim() || '¡Tarea extra asignada! Ya aparece en el calendario.';
+      const desc = document.getElementById('extra-desc').value.trim() || 'Tarea extra creada.';
       const value = wholeAmount(document.getElementById('extra-value')?.value || 0);
       const failureInput = document.getElementById('extra-failure')?.value;
       const failureAmount = failureInput === '' || failureInput == null ? null : wholeAmount(failureInput);
@@ -2221,19 +2229,21 @@
       const isAmi = assigneeId === 'amisadai';
       appState.tasks.push({
         id: 'ex-' + Date.now(),
-        day, slot: 'Semanal', dueTime: '6:00 PM', title,
+        day, slot: 'Semanal', dueTime: '11:59 PM', extraDate:getTaskDateISO(day), title,
         description: isAmi ? `${desc} (Supervisan Beto y Claudia)` : desc,
         photoReq: 'Foto clara del resultado.',
         checklist: ['Completé el trabajo extra'],
         assigneeId, originalOwnerId: assigneeId, fromDeserterId: null, bountyAmount: 0,
-        isExtra: true, adminValue:value, failureAmount, supervisors: isAmi ? ['beto', 'claudia'] : null,
-        status: 'pending', photo: null, completedAt: null, rejectReason: null
+        isExtra: true, freeExtra, adminValue:value, failureAmount, supervisors: isAmi ? ['beto', 'claudia'] : null,
+        status: freeExtra ? 'available_extra' : 'pending', photo: null, completedAt: null, rejectReason: null
       });
-      addNotification(assigneeId, 'extra', 'Nueva tarea extra', `Te asignaron "${title}" para el ${day}.`);
+      if (freeExtra) addNotification('all','extra','Nueva extra libre',title + ' disponible el ' + day + '.');
+      else addNotification(assigneeId, 'extra', 'Nueva tarea extra', `Te asignaron "${title}" para el ${day}.`);
       e.target.reset();
+      toggleExtraMode();
       safeSave();
       render();
-      showToast('¡Tarea extra asignada! Ya aparece en el calendario.');
+      showToast(freeExtra ? 'Extra libre creada.' : 'Extra asignada.');
     };
 
     window.adminChangePassword = (e, pid) => {
@@ -2379,6 +2389,7 @@
     }
 
     function recordBoardMove(task) {
+      if (task.isWildcard || task.freeExtra) return false;
       const game = appState.boardGame;
       if (!game || !task.assigneeId || !game.players[task.assigneeId]) return false;
       const key = (task.previousWeekStart || appState.weekStartDate) + ':' + task.id;
@@ -2393,13 +2404,13 @@
       }
       const player = game.players[task.assigneeId];
       const from = player.position;
-      const landing = Math.min(BOARD_FINISH, from + BOARD_STEP + (task.isWildcard ? 2 : 0));
+      const landing = Math.min(BOARD_FINISH, from + BOARD_STEP);
       const to = BOARD_JUMPS[landing] || landing;
       player.position = to;
       player.activeDate = toLocalISODate();
       player.decayThrough = player.activeDate;
       player.moves++;
-      player.points += task.isWildcard ? 3 : 1;
+      player.points += 1;
       awardBoardBadge(player, 'debut');
       if (player.lastApprovalDate !== player.activeDate) {
         player.streak = player.lastApprovalDate === addDaysISO(player.activeDate, -1) ? (player.streak || 0) + 1 : 1;
@@ -2458,7 +2469,7 @@
           <section class="rounded-3xl bg-indigo-50 border border-indigo-200 p-4 sm:p-6 space-y-2">
             <div class="text-xs font-bold text-indigo-700">Juego familiar · Ronda ${game.round}</div>
             <h2 class="text-2xl font-extrabold text-indigo-950">🐍 Serpientes y escaleras</h2>
-            <p class="text-sm text-indigo-900">Cada tarea normal aprobada mueve tu ficha 1 casilla y suma 1 punto. Los comodines avanzan 3 casillas y suman 3 puntos. Las escaleras te adelantan y las serpientes te hacen bajar. Llegar a la meta da 10 puntos extra.</p>
+            <p class="text-sm text-indigo-900">Cada tarea normal aprobada mueve tu ficha 1 casilla y suma 1 punto. Las escaleras te adelantan y las serpientes te hacen bajar. Llegar a la meta da 10 puntos extra.</p>
             <p class="text-xs text-indigo-800">Después de un día de descanso, cada día completo sin tareas aprobadas baja 2 casillas, hasta la salida. Los puntos se conservan.</p>
             ${mine ? `<div class="flex flex-wrap gap-2 text-xs font-bold text-indigo-900"><span class="bg-white rounded-xl px-3 py-2">Tu casilla · ${mine.position}</span><span class="bg-white rounded-xl px-3 py-2">Tus puntos · ${mine.points}</span><span class="bg-white rounded-xl px-3 py-2">Victorias · ${mine.wins}</span></div>` : ''}
             ${game.winnerId ? `<div class="rounded-xl bg-amber-100 border border-amber-300 p-3 text-sm font-bold text-amber-900">🏆 ¡${getPersonName(game.winnerId)} ganó la ronda! La siguiente empieza cuando se apruebe otra tarea.</div>` : ''}
@@ -2555,8 +2566,8 @@
             <div class="mt-1 flex items-center gap-2 flex-wrap">
               <span class="text-[11px] font-semibold text-slate-500">${DAY_SHORT[t.day]} · ${t.dueTime}</span>
               ${showOwner ? personPill(t.assigneeId) : ''}
-              ${t.isExtra ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800">Extra</span>` : ''}
-              ${t.isWildcard ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">Comodín · +2 casillas extra</span>` : ''}
+              ${t.isExtra ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800">${t.extraDate ? (t.freeExtra ? 'Extra libre tomada · obligatoria' : 'Extra asignada · obligatoria') : 'Extra'}</span>` : ''}
+              ${t.isWildcard ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">Reto anterior</span>` : ''}
               ${t.fromDeserterId ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">+${fmtMoney(t.bountyAmount)}</span>` : ''}
               ${isTaskInGracePeriod(t) && t.assigneeId !== 'mama' && t.assigneeId !== 'amisadai' ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">Tolerancia: ${getGraceMinutesLeft(t)} min</span>` : ''}
             </div>
@@ -2622,6 +2633,7 @@
 
       return `
           ${renderMyWildcards()}
+          ${renderFreeExtras()}
         
         <div class="space-y-6 animate-pop">
           <div class="rounded-3xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4" style="background:${user.color}66;border-color:${user.border};">
@@ -2859,10 +2871,11 @@
 
       return `
         <div class="space-y-6 animate-pop">
+          ${renderFreeExtras()}
           <div class="bg-amber-50 border border-amber-200 rounded-3xl p-5">
             <h2 class="text-xl font-extrabold text-amber-900">Quehaceres libres</h2>
             <p class="text-xs sm:text-sm text-amber-800 mt-1">
-              Aquí aparecen las tareas que quedaron libres esta semana. Si agarras una y aprueban tu foto, se suma a tu <strong>balance</strong>. Si no la alcanzas a hacer, no te genera deuda.
+              Aquí aparecen las tareas liberadas y las extras disponibles. Revisa las condiciones antes de tomar una.
             </p>
           </div>
 
@@ -3235,13 +3248,14 @@
               <h3 class="font-bold text-slate-900 text-sm mb-3">Crear tarea extra</h3>
               <form onsubmit="adminAddExtra(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
                 <input id="extra-title" type="text" placeholder="Ej. Limpiar ventana rayada" class="px-3 py-2.5 rounded-xl border border-slate-300" required />
+                <select id="extra-mode" onchange="toggleExtraMode()" class="px-3 py-2 rounded-xl border border-slate-300 bg-white"><option value="assigned">Asignada · obligatoria</option><option value="free">Libre · para quien la tome</option></select>
                 <select id="extra-assignee" class="px-3 py-2.5 rounded-xl border border-slate-300 bg-white">${FAMILY.map(p => `<option value="${p.id}">${p.name}${p.id === 'amisadai' ? ' (Beto y Claudia)' : ''}</option>`).join('')}</select>
                 <select id="extra-day" class="px-3 py-2.5 rounded-xl border border-slate-300 bg-white">${DAYS.map(d => `<option value="${d}" ${d === getTodayName() ? 'selected' : ''}>${d}</option>`).join('')}</select>
-                <button type="submit" class="py-2.5 rounded-xl bg-slate-900 text-white font-bold">Asignar</button>
+                <button type="submit" class="py-2.5 rounded-xl bg-slate-900 text-white font-bold">Crear extra</button>
                 <input id="extra-desc" type="text" placeholder="Detalle opcional" class="sm:col-span-2 lg:col-span-4 px-3 py-2 rounded-xl border border-slate-200" />
                 <label class="font-bold">Valor al completar (opcional)<input id="extra-value" type="number" min="0" step="1" placeholder="0" class="block w-full border rounded-xl p-2" /></label>
                 <label class="font-bold">Cargo si no se realiza<input id="extra-failure" type="number" min="0" step="1" placeholder="Automático" class="block w-full border rounded-xl p-2" /></label>
-                <p class="sm:col-span-2 lg:col-span-4 text-slate-500">El valor aprobado se distribuye 85% a Mamá y 15% a quien la realiza. El cargo se aplica al cierre diario.</p>
+                <p class="sm:col-span-2 lg:col-span-4 text-slate-500">El valor completo se paga a quien la realiza. Las extras libres aprobadas dan un crédito. El cargo solo aplica si alguien quedó encargado.</p>
               </form>
             </div>
 
@@ -3594,6 +3608,7 @@
         `;
       }
 
+      if (modal.type === 'family-reward') return renderFamilyReward(modal.data.reward);
       if (modal.type === 'pool-resolution') return renderPoolResolution(modal.data.id);
       if (modal.type === 'personal-confirm') return renderPersonalConfirmation(modal.data.id);
       if (modal.type === 'profile-edit') return renderProfileEdit(modal.data.id);
@@ -3715,6 +3730,7 @@
               ` : t.photo ? `<img src="${t.photo}" class="w-full max-h-60 object-cover rounded-2xl border border-slate-200" />` : ''}
 
               <div class="flex flex-col gap-2">
+                ${t.extraDate ? `<p class="text-xs font-bold text-violet-800">Extra obligatoria · Hasta las 11:59 PM · Valor completo: ${fmtMoney(t.adminValue || 0)}${t.freeExtra ? ' · 1 crédito al aprobarse' : ''}</p>` : ''}
                 ${isSupervisor(currentUserId) && t.status === 'review' ? `<button onclick="adminApprovePhoto('${t.id}')" class="bg-emerald-700 text-white rounded-xl p-2.5 font-bold text-sm">Aprobar foto</button><button onclick="openRejectModal('${t.id}')" class="bg-rose-50 text-rose-800 rounded-xl p-2.5 font-bold text-sm">Rechazar foto</button>` : ''}
                 ${isSupervisor(currentUserId) && isOpenPool && t.fromDeserterId ? `<button onclick="adminReturnReleasedTask('${t.id}')" class="bg-teal-700 text-white rounded-xl p-2.5 font-bold text-sm">Devolver a ${escapeHtml(getPersonName(t.fromDeserterId))} · 2 h</button>` : ''}
                 ${isSupervisor(currentUserId) && isOpenPool ? `<button onclick="openPoolResolution('${t.id}')" class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-2.5 font-bold text-sm">Resolver o archivar</button>` : ''}
@@ -3728,7 +3744,7 @@
                 ` : ''}
                 ${canSubmit ? `
                   <button id="detail-confirm-btn" onclick="confirmTaskWithPhoto('${t.id}')" ${tempPhoto && (t.checklist || []).every((_, i) => !!tempChecks[i]) ? '' : 'disabled'} class="w-full py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white text-sm font-bold">Enviar a revisión</button>
-                  ${!t.fromDeserterId ? `<button onclick="openSwapFromDetail('${t.id}')" class="w-full py-2.5 rounded-xl bg-purple-50 text-purple-800 border border-purple-200 text-sm font-bold">Pedir cambio</button>` : ''}
+                  ${!t.fromDeserterId && !t.extraDate ? `<button onclick="openSwapFromDetail('${t.id}')" class="w-full py-2.5 rounded-xl bg-purple-50 text-purple-800 border border-purple-200 text-sm font-bold">Pedir cambio</button>` : ''}
                 ` : ''}
                 ${isSupervisor(currentUserId) && isTaskInGracePeriod(t) && t.assigneeId && t.assigneeId !== 'mama' && t.assigneeId !== 'amisadai' ? `
                   <button onclick="adminMarkNotDone('${t.id}')" class="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold">Marcar no realizada</button>
