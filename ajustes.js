@@ -142,34 +142,18 @@ function renderBoardAdjustment(pid) {
   </details>`;
 }
 
-function legacyDailyWildcards() {
-  if (isBeforeWeekStart() || !appState?.tasks) return 0;
-  const today = getTodayName(), iso = toLocalISODate();
-  if (iso >= addDaysISO(appState.weekStartDate,7)) return 0;
-  const ideas = [
-    ['Organizar la alacena', 'Ordena una sección de la alacena y revisa que quede limpia.'],
-    ['Limpieza detallada de repisas', 'Limpia las repisas accesibles y devuelve cada objeto a su lugar.'],
-    ['Clasificar objetos acumulados', 'Clasifica una caja de objetos y deja despejada el área.']
-  ];
-  let added = 0;
-  for (const p of FAMILY.filter(p => !['mama','amisadai'].includes(p.id))) {
-    const id = 'wild-' + iso + '-' + p.id;
-    if (appState.tasks.some(t => t.id === id) ||
-        appState.tasks.some(t => !t.previousWeekStart && !t.isWildcard &&
-          (t.assigneeId === p.id || t.fromDeserterId === p.id) && t.day === today && t.status !== 'excused')) continue;
-    const idea = ideas[(DAYS.indexOf(today) + FAMILY.indexOf(p)) % ideas.length];
-    appState.tasks.push({ id, day:today, slot:'Semanal', dueTime:'11:59 PM', title:idea[0],
-      description:idea[1] + ' El comodín es opcional y no genera deuda si no lo haces.',
-      photoReq:'Foto del resultado.', checklist:['Separé los objetos por tipo', 'Limpié el área accesible', 'Ordené y revisé el resultado'],
-      assigneeId:p.id, originalOwnerId:p.id, status:'pending', isExtra:true, isWildcard:true,
-      wildcardDate:iso, photo:null, completedAt:null });
-    added++;
-  }
-  return added;
-}
-
 function releaseExpiredTask(t) {
   const deadline = taskDueTimestamp(t);
+  if (t.extraDate && t.isExtra) {
+    t.status = 'overdue';
+    if (t.assigneeId && !['mama','amisadai'].includes(t.assigneeId)) {
+      const amount = taskFailureCost(t);
+      createDebtWithAutoOffset(t.assigneeId,'mama',amount,'Extra no realizada: ' + t.title,t.title,t.id,deadline);
+    }
+    appState.missedLog.unshift({id:'extra-missed-' + t.id,taskTitle:t.title,day:t.day,
+      dueTime:t.dueTime,personId:t.assigneeId,note:'Extra encargada sin realizar',at:new Date(deadline).toISOString()});
+    return;
+  }
   if (t.isWildcard) {
     t.status = 'excused'; t.excusedReason = 'Comodín opcional sin completar';
     return;
@@ -322,7 +306,7 @@ function renderProfileEdit(id) {
         ${FAMILY.map(p => `<option value="${p.id}" ${p.id === t.assigneeId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}</select></label>
       <div class="grid grid-cols-2 gap-2">
         <label class="text-xs font-bold">Fecha<input type="date" name="date" value="${getTaskDateISO(t.day)}" required class="block w-full border rounded-xl p-2" /></label>
-        <label class="text-xs font-bold">Hora<input type="time" name="time" value="${time}" required class="block w-full border rounded-xl p-2" /></label>
+        <label class="text-xs font-bold">${t.extraDate ? 'Límite del día' : 'Hora'}<input type="time" name="time" value="${t.extraDate ? '23:59' : time}" ${t.extraDate ? 'readonly' : ''} required class="block w-full border rounded-xl p-2" /></label>
       </div>
       <input name="reason" required placeholder="Motivo del ajuste" class="w-full border rounded-xl p-2 text-sm" />
       <label class="block text-xs font-bold">Cargo si no se realiza
@@ -722,7 +706,7 @@ function releaseCostForTask(t) {
 }
 
 function weeklyReleaseSummary(pid) {
-  const tasks = appState.tasks.filter(t => !t.previousWeekStart && !t.fromDeserterId && !t.isWildcard &&
+  const tasks = appState.tasks.filter(t => !t.previousWeekStart && !t.fromDeserterId && !t.isWildcard && !t.extraDate &&
     (t.assigneeId === pid || t.originalOwnerId === pid));
   const pending = tasks.filter(t => t.assigneeId === pid && t.status === 'pending' && canWorkTaskToday(t) && !isTaskOverdue(t));
   const total = tasks.length || 1;
@@ -732,7 +716,7 @@ function weeklyReleaseSummary(pid) {
 
 window.releaseSingleTask = async taskId => {
   const t = appState.tasks.find(x => x.id === taskId);
-  if (!t || t.isWildcard || t.assigneeId !== currentUserId || t.status !== 'pending' || !canWorkTaskToday(t) || isTaskOverdue(t) ||
+  if (!t || t.isWildcard || t.extraDate || t.assigneeId !== currentUserId || t.status !== 'pending' || !canWorkTaskToday(t) || isTaskOverdue(t) ||
       ['mama', 'amisadai'].includes(currentUserId)) return;
   if (t.fromDeserterId) {
     const decision = await askStyledDecision('Devolver a Libres', t.title + '\nNo se generará otra deuda.', {label:'Devolver'});
@@ -1052,6 +1036,7 @@ window.adminEditTask = e => {
   if (checklist.length) t.checklist = checklist.slice(0, 20).map(x => x.slice(0, 200));
   t.day = DAYS[offset]; t.dueTime = (h % 12 || 12) + ':' + String(m).padStart(2, '0') + (h >= 12 ? ' PM' : ' AM');
   t.slot = h < 12 ? 'Mañana' : h < 19 ? 'Tarde' : 'Noche';
+  if (t.freeExtra && t.assigneeId !== owner) t.freeExtra = false;
   t.assigneeId = owner; t.manualAdjustment = true;
   const charge = String(f.get('failureAmount') ?? '').trim();
   if (charge === '') delete t.failureAmount;
