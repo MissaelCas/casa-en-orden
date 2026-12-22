@@ -98,10 +98,24 @@
   <!-- Toasts -->
   <div id="toast-container" class="fixed bottom-4 right-4 left-4 sm:left-auto z-50 flex flex-col gap-2 pointer-events-none"></div>
 
-  <script src="ajustes.js"></script>
-  <script src="familia.js"></script>
-  <script src="premios.js"></script>
-  <script src="experiencia.js"></script>
+  <script src="datos.js"></script>
+  <script>
+    window.__familyAssetsReady = (async () => {
+      await window.__familyDiskReady;
+      const response = await fetch('./version.json', {cache:'no-store'});
+      if (!response.ok) throw new Error('No se pudo leer la versión.');
+      const release = await response.json();
+      if (!/^\d+\.\d+\.\d+$/.test(release.version) || !Array.isArray(release.changes)) throw new Error('Versión inválida.');
+      window.__familyRelease = release;
+      for (const file of ['ajustes.js','familia.js','premios.js','experiencia.js','version-ui.js']) {
+        await new Promise((resolve,reject) => {
+          const script = document.createElement('script');
+          script.src = './' + file + '?v=' + encodeURIComponent(release.version);
+          script.onload = resolve; script.onerror = reject; document.head.appendChild(script);
+        });
+      }
+    })();
+  </script>
   <script>
     function sha256(ascii) {
       function rightRotate(value, amount) {
@@ -364,7 +378,7 @@
     let cachedCalendarLoaded = false;
     let localChangesBeforeSync = false;
     let localCopyRequested = false;
-    try { localChangesBeforeSync = localStorage.getItem(STORAGE_KEY + '_pending') === '1'; } catch (e) {}
+    try { localChangesBeforeSync = !!window.__familyOutbox || localStorage.getItem(STORAGE_KEY + '_pending') === '1'; } catch (e) {}
     let tempChecks = {};
     let lastRecalcMsg = '';
     let weeklyOnlyMine = false;
@@ -836,6 +850,7 @@
 
     window.__setSyncStatus = status => {
       syncStatus = status;
+      if (status === 'synced') window.__showFamilyRelease?.(currentUserId);
       if (status === 'offline' && cachedCalendarLoaded && !remoteHydrated) {
         setTimeout(() => {
           if (!appState || syncStatus !== 'offline' || remoteHydrated) return;
@@ -853,6 +868,12 @@
     };
 
     function safeSave() {
+      if (!remoteHydrated && cachedCalendarLoaded && !window.__familyOutbox) {
+        const previous = window.__familyDiskLoad?.() || safeLoad();
+        if (previous) window.__familyOutbox = {base:JSON.parse(JSON.stringify(previous)),local:JSON.parse(JSON.stringify(appState))};
+      } else if (!remoteHydrated && window.__familyOutbox) {
+        window.__familyOutbox.local = JSON.parse(JSON.stringify(appState));
+      }
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
         localStorage.setItem(STORAGE_KEY + '_pending', '1');
@@ -864,6 +885,7 @@
       if (remoteHydrated && window.__casaFirestoreSync) {
         try { window.__casaFirestoreSync(appState); } catch (e) {}
       }
+      window.__familyDiskWrite?.(appState, window.__familyOutbox, true);
     }
 
     function safeLoad() {
@@ -1411,7 +1433,7 @@
     let remoteHydrated = false;
 
     function initAppState() {
-      const loaded = safeLoad();
+      const loaded = window.__familyDiskLoad?.() || safeLoad();
       cachedCalendarLoaded = !!loaded;
       if (loaded) {
         appState = ensureStateShape(loaded);
@@ -2531,7 +2553,7 @@
               ${renderAnimatedLogo(36, true)}
               <div>
                 <div class="font-extrabold text-slate-900 text-sm leading-tight">Casa en Orden</div>
-                <div class="text-[11px] text-slate-500">Semana ${appState.weekVariant} · ${getTodayName()}</div>
+                <div class="text-[11px] text-slate-500">v${escapeHtml(window.__familyRelease?.version || '')} · Semana ${appState.weekVariant} · ${getTodayName()}</div>
               </div>
             </div>
             <div class="flex items-center gap-2">
@@ -3722,10 +3744,11 @@
                 ${isSupervisor(currentUserId) && !t.previousWeekStart && ['pending','review','overdue','open_pool','failed_pool'].includes(t.status) ? `<button onclick="adminCompleteTask('${t.id}')" class="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-sm font-bold">Registrar quién la realizó</button>` : ''}
                 ${t.extraDate ? `<p class="text-xs font-bold text-violet-800">Extra obligatoria · Hasta las 11:59 PM · Valor completo: ${fmtMoney(t.adminValue || 0)}${t.freeExtra ? ' · 1 crédito al aprobarse' : ''}</p>` : ''}
                 ${isSupervisor(currentUserId) && t.status === 'review' ? `<button onclick="adminApprovePhoto('${t.id}')" class="bg-emerald-700 text-white rounded-xl p-2.5 font-bold text-sm">Aprobar foto</button><button onclick="openRejectModal('${t.id}')" class="bg-rose-50 text-rose-800 rounded-xl p-2.5 font-bold text-sm">Rechazar foto</button>` : ''}
-                ${isSupervisor(currentUserId) && isOpenPool && t.fromDeserterId ? `<button onclick="adminReturnReleasedTask('${t.id}')" class="bg-teal-700 text-white rounded-xl p-2.5 font-bold text-sm">Devolver a ${escapeHtml(getPersonName(t.fromDeserterId))} · 2 h</button>` : ''}
+                ${isSupervisor(currentUserId) && !t.previousWeekStart && ['open_pool','failed_pool'].includes(t.status) && !t.assigneeId && t.fromDeserterId ? `<button onclick="adminReturnReleasedTask('${t.id}')" class="bg-teal-700 text-white rounded-xl p-2.5 font-bold text-sm">Devolver a ${escapeHtml(getPersonName(t.fromDeserterId))} · 2 h</button>` : ''}
                 ${isSupervisor(currentUserId) && isOpenPool ? `<button onclick="openPoolResolution('${t.id}')" class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-2.5 font-bold text-sm">Resolver o archivar</button>` : ''}
                 ${t.assigneeId === currentUserId && !t.isWildcard && t.status === 'pending' && canWorkTaskToday(t) && !isTaskOverdue(t) && !['mama','amisadai'].includes(currentUserId) ? `<button onclick="releaseSingleTask('${t.id}')" class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-2.5 font-bold text-sm">${t.fromDeserterId ? 'Devolver a Libres' : 'Liberar esta tarea'}</button>` : ''}
                 ${isSupervisor(currentUserId) && t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="adminReactivateTask('${t.id}')" class="bg-teal-700 text-white rounded-xl p-2.5 font-bold text-sm">Reactivar directamente · 2 horas</button>` : ''}
+                ${!t.previousWeekStart && !t.assigneeId && t.fromDeserterId === currentUserId && ['open_pool','failed_pool'].includes(t.status) ? `<button onclick="requestReactivation()" class="bg-amber-50 text-amber-900 rounded-xl p-2.5 font-bold text-sm">Solicitar devolución · 2 horas</button>` : ''}
                 ${isOwner && t.status === 'overdue' && !t.fromDeserterId ? `<button onclick="requestReactivation()" class="bg-amber-50 text-amber-900 rounded-xl p-2.5 font-bold text-sm">Solicitar reactivación · 2 horas</button>` : ''}
                 ${t.reopenedUntil && t.status === 'pending' ? `<p class="text-xs font-bold text-teal-800">Plazo hasta ${new Date(t.reopenedUntil).toLocaleString('es-MX')}.</p>` : ''}
                 ${t.redistributedUntil && t.status === 'pending' ? `<p class="text-xs font-bold text-violet-800">Redistribuida · Límite con tolerancia: ${new Date(t.redistributedUntil).toLocaleString('es-MX')}.</p>` : ''}
@@ -3837,9 +3860,11 @@
     }
 
     function render() {
+      if (window.__applyDeferredShared?.()) return;
       const root = document.getElementById('app');
       if (!root || !appState) return;
       rememberPersonalView();
+      if (currentUserId) window.__showFamilyRelease?.(currentUserId);
       const tabScroll = document.getElementById('main-tabs')?.scrollLeft || 0;
       if (!currentUserId) {
         root.innerHTML = renderLogin();
@@ -3873,7 +3898,8 @@
     // =========================================================================
     // 9. ARRANQUE SEGURO
     // =========================================================================
-    document.addEventListener('DOMContentLoaded', () => {
+    document.addEventListener('DOMContentLoaded', async () => {
+      try { await window.__familyAssetsReady; } catch (e) { document.getElementById('app').textContent = 'No se pudo cargar la página. Comprueba la conexión y vuelve a abrirla.'; document.getElementById('splash-screen')?.remove(); return; }
       setTimeout(() => {
         if (syncStatus === 'connecting') window.__setSyncStatus('offline');
       }, 12000);
@@ -3984,14 +4010,17 @@
       measurementId: "G-GEBWP2M2DP"
     };
 
+    await window.__familyAssetsReady;
     // Initialize Firebase
     const app = initializeApp(firebaseConfig);
-    const analytics = getAnalytics(app);
+    try { getAnalytics(app); } catch (e) {}
     const db = getFirestore(app);
-    const messaging = getMessaging(app);
+    let messaging = null;
+    try { messaging = getMessaging(app); } catch (e) {}
 
     window.__registerPushToken = async (vapidKey, userId) => {
-      const reg = await navigator.serviceWorker.register('./firebase-messaging-sw.js');
+      if (!messaging) return null;
+      const reg = await navigator.serviceWorker.register('./firebase-messaging-sw.js', {scope:'./push-notifications/'});
       const token = await getToken(messaging, { vapidKey, serviceWorkerRegistration: reg });
       if (token && userId) {
         await setDoc(doc(db, "pushTokens", userId), { token, updatedAt: Date.now() }, { merge: true });
@@ -4034,9 +4063,42 @@
     let blocked = false;
     let failedBase = null;
     let committed = null;
+    let deferredShared = null;
     let latestObserved = null;
     let queue = Promise.resolve();
     const copyState = value => value == null ? value : JSON.parse(JSON.stringify(value));
+
+    // Los documentos de fragmentos son inmutables y se reutilizan por contenido.
+    async function readSharedPayload(data, readPart) {
+      if (typeof data?.payload === 'string') return JSON.parse(data.payload);
+      if (!Array.isArray(data?.parts) || !data.parts.length) return null;
+      const parts = await Promise.all(data.parts.map(async id => {
+        const snap = await readPart(doc(db, 'casa_en_orden', id));
+        if (!snap.exists() || typeof snap.data().text !== 'string') throw new Error('missing-part');
+        return snap.data().text;
+      }));
+      return JSON.parse(parts.join(''));
+    }
+    async function prepareSharedPayload(state, previous) {
+      const json = JSON.stringify(state), size = 160000;
+      if (json.length <= size) return { payload: json, parts: [] };
+      const parts = [];
+      for (let i = 0; i < json.length;) {
+        let end = Math.min(i + size, json.length);
+        if (end < json.length && /[\uD800-\uDBFF]/.test(json[end - 1])) end--;
+        const part = json.slice(i, end); i = end;
+        let id;
+        if (globalThis.crypto?.subtle) {
+          const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(part));
+          id = 'state-part-' + Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2,'0')).join('');
+        } else {
+          id = 'state-part-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+        }
+        if (!previous?.parts?.includes(id)) await setDoc(doc(db,'casa_en_orden',id), {text:part});
+        parts.push(id);
+      }
+      return { parts };
+    }
 
     function saveConflictCopy() {
       try {
@@ -4047,14 +4109,19 @@
 
     function acceptShared(payload, revision) {
       latestRevision = revision;
-      lastLocal = copyState(payload);
       remoteHydrated = true;
+      // Esperamos a cerrar las ventanas que conservan referencias a tareas.
+      const defer = !!modal && JSON.stringify(appState) !== JSON.stringify(payload);
+      deferredShared = defer ? {payload:copyState(payload),revision} : null;
+      lastLocal = copyState(defer ? appState : payload);
       localChangesBeforeSync = false;
+      window.__familyOutbox = null;
+      window.__familyDiskWrite?.(payload, null, false);
       try { localStorage.removeItem(STORAGE_KEY + '_pending'); } catch (e) {}
-      if (window.__applyRemoteState) window.__applyRemoteState(copyState(payload));
+      if (!defer && window.__applyRemoteState) window.__applyRemoteState(copyState(payload));
       window.__setSyncStatus('synced');
       setTimeout(() => {
-        if (blocked || pending || !remoteHydrated) return;
+        if (blocked || pending || deferredShared || !remoteHydrated) return;
         const advanced = advanceScheduleIfNeeded();
         const preview = ensureSaturdayNextWeekPreview();
         if (preview) safeSave();
@@ -4064,9 +4131,25 @@
       }, 0);
     }
 
+    let deferredApplyTimer = null;
+    window.__applyDeferredShared = () => {
+      if (!deferredShared || modal || pending || blocked || deferredApplyTimer) return false;
+      // Las confirmaciones continúan después de cerrar su ventana.
+      deferredApplyTimer = setTimeout(() => {
+        deferredApplyTimer = null;
+        if (!deferredShared || modal || pending || blocked) return;
+        const result = deferredShared; deferredShared = null;
+        acceptShared(result.payload, result.revision);
+      }, 0);
+      return false;
+    };
+
     function enqueueShared(stateObj, base) {
       const local = copyState(stateObj);
       lastLocal = copyState(local);
+      if (!window.__familyOutbox) window.__familyOutbox = {base:copyState(base), local};
+      else window.__familyOutbox.local = local;
+      window.__familyDiskWrite?.(local, window.__familyOutbox, true);
       pending++;
       window.__setSyncStatus('saving');
       queue = queue.then(async () => {
@@ -4075,7 +4158,7 @@
           const result = await runTransaction(db, async transaction => {
             const snap = await transaction.get(stateRef);
             const data = snap.exists() ? snap.data() : null;
-            const remote = data && data.payload ? JSON.parse(data.payload) : null;
+            const remote = data ? await readSharedPayload(data, ref => transaction.get(ref)) : null;
             let merged;
             if (!remote) {
               if (base) throw new Error('shared-state-conflict');
@@ -4088,11 +4171,17 @@
               catch (e) { throw new Error('shared-state-conflict'); }
             }
             const revision = (Number(data && data.revision) || 0) + 1;
-            transaction.set(stateRef, { payload: JSON.stringify(merged), revision, updatedAt: Date.now() });
+            const stored = await prepareSharedPayload(merged, data);
+            transaction.set(stateRef, { ...stored, revision, updatedAt: Date.now() });
             return { payload: merged, revision };
           });
           committed = result;
           latestRevision = result.revision;
+          // Si hay más cambios en cola, conservamos como base el último ya enviado.
+          if (window.__familyOutbox) {
+            window.__familyOutbox.base = copyState(local);
+            window.__familyDiskWrite?.(lastLocal || local, window.__familyOutbox, true);
+          }
         } catch (e) {
           blocked = true;
           failedBase = copyState(base);
@@ -4111,7 +4200,11 @@
     }
 
     window.__casaFirestoreSync = stateObj => {
-      if (blocked) { saveConflictCopy(); return; }
+      if (blocked) {
+        if (window.__familyOutbox) window.__familyOutbox.local = copyState(stateObj);
+        window.__familyDiskWrite?.(stateObj, window.__familyOutbox, true);
+        saveConflictCopy(); return;
+      }
       enqueueShared(stateObj, copyState(lastLocal));
     };
 
@@ -4140,9 +4233,9 @@
       if (pending) return;
       try {
         const snap = await getDocFromServer(stateRef);
-        if (!snap.exists() || !snap.data().payload) return;
+        if (!snap.exists()) return;
         const data = snap.data();
-        const payload = JSON.parse(data.payload);
+        const payload = await readSharedPayload(data, getDocFromServer);
         if (!Array.isArray(payload.tasks)) return;
         if (!saveConflictCopy()) {
           if (!localCopyRequested) { showToast("Descarga una copia antes de cargar la versión compartida.", "warning"); return; }
@@ -4156,7 +4249,8 @@
       } catch (e) { window.__setSyncStatus('offline'); }
     };
 
-    onSnapshot(stateRef, { includeMetadataChanges: true }, snap => {
+    let observedRevision = -1;
+    onSnapshot(stateRef, { includeMetadataChanges: true }, async snap => {
       if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) {
         if (!pending && !blocked) window.__setSyncStatus('offline');
         return;
@@ -4171,13 +4265,20 @@
         return;
       }
       const data = snap.data();
-      if (!data.payload) return;
       try {
-        const payload = JSON.parse(data.payload);
         const revision = Number(data.revision) || 0;
-        if (!Array.isArray(payload.tasks) || revision < latestRevision) return;
+        if (revision < observedRevision) return;
+        observedRevision = revision;
+        const payload = await readSharedPayload(data, getDocFromServer);
+        if (!payload || !Array.isArray(payload.tasks) || revision < latestRevision || revision < observedRevision) return;
         latestObserved = { payload: copyState(payload), revision };
         if (pending || blocked) return;
+        if (!remoteHydrated && window.__familyOutbox?.base) {
+          const outbox = copyState(window.__familyOutbox);
+          remoteHydrated = true;
+          enqueueShared(outbox.local || appState, outbox.base);
+          return;
+        }
         if (!remoteHydrated && localChangesBeforeSync && JSON.stringify(appState) !== JSON.stringify(payload)) {
           blocked = true;
           remoteHydrated = true;
